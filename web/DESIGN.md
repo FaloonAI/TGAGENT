@@ -37,7 +37,8 @@ The console supports three explicit themes via `<html data-theme="...">`:
 - **KPI Labels:** `11px`, `font-weight: 600`, `text-transform: uppercase`, `letter-spacing: 0.04em`.
 
 ## 5. Layout, Radii & Motion
-- **Shell:** Floating glass topbar (`border-radius: var(--radius-xl)` on desktop, sticky) + collapsible/pill-styled left navigation rail (`252px` desktop, responsive wrap on mobile) + fluid workspace (`max-width: 1180px`).
+- **Full-Bleed Workspace Shell:** Edge-to-edge layout (`width: 100%; min-height: 100vh`) with a full-height sticky collapsible sidebar (`268px` expanded -> `80px` icon-only collapsed rail with `aria-expanded` toggle) on the left and a fluid right workspace (`topbar` + full-width `main-content`).
+- **Split-Screen Auth Gate:** Unauthenticated view uses a full-viewport 2-column split layout pairing a security/trust hero column with a glassmorphic sign-in card featuring segmented `Bearer / Cookie+CSRF` tabs and an accessible secret visibility toggle.
 - **Radii Scale:** `--radius-sm: 10px` (inputs, code blocks), `--radius-md: 14px` (list rows, chat bubbles), `--radius-lg: 20px` (panels, metric cards), `--radius-xl: 24px` (shell containers), `--radius-pill: 9999px` (buttons, badges, nav pills, theme/locale switches).
 - **Glass & Ambient Background:** Static CSS radial gradients on `body` (no heavy canvas shaders) paired with `backdrop-filter: blur(20px) saturate(1.35)` on `.panel` / `.topbar` / `.sidebar`. Disabled gracefully when `prefers-reduced-motion` or non-backdrop environments apply.
 

@@ -1312,6 +1312,18 @@ _CATALOG: dict[str, dict[AdminLocale, str]] = {
         "ru": "[green]Хранилище восстановлено из rollback-снимка:[/green] {path}",
         "en": "[green]Storage rolled back from snapshot:[/green] {path}",
     },
+    "run_started": {
+        "ru": "Запуск {run_id} поставлен в очередь.",
+        "en": "Run {run_id} started.",
+    },
+    "auth_session_created": {
+        "ru": "Сессия администратора открыта.",
+        "en": "Administrator session created.",
+    },
+    "auth_session_closed": {
+        "ru": "Сессия администратора завершена.",
+        "en": "Administrator session closed.",
+    },
 }
 
 

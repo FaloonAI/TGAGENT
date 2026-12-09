@@ -26,8 +26,16 @@ services:
       # Untrusted code execution is disabled by default inside the app container
       # because /data holds credentials and no Docker socket is mounted.
       TGAGENT_SANDBOX__BACKEND: disabled
+      # Optional: enable local Admin API + Web UI on loopback port 8420.
+      # Set TGAGENT_ADMIN_API__BEARER_TOKEN in .env before exposing Admin API.
+      TGAGENT_ADMIN_API__ENABLED: ${TGAGENT_ADMIN_API__ENABLED:-false}
+      TGAGENT_ADMIN_API__HOST: 127.0.0.1
+      TGAGENT_ADMIN_API__PORT: 8420
       # Uncomment with the policy.yaml mount below when supplying an external policy:
       # TGAGENT_PERMISSIONS__POLICY_FILE: /etc/tgagent/policy.yaml
+
+    ports:
+      - "127.0.0.1:8420:8420"
 
     volumes:
       # Session file, database, and downloads. Treat this like a key store.

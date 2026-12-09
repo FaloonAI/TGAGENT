@@ -21,10 +21,15 @@ import hashlib
 import hmac
 import ipaddress
 import json
+import mimetypes
+import secrets
+import ssl
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from http import HTTPStatus
 from http.cookies import SimpleCookie
+from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import parse_qs
 
@@ -38,6 +43,7 @@ from tgagent.interfaces.admin_i18n import (
     localize,
     normalize_admin_locale,
 )
+from tgagent.interfaces.admin_runs import AdminRunManager
 from tgagent.observability.logging import get_logger
 from tgagent.persona.models import PersonaPolicyError, PersonaProfile, PersonaStatus
 from tgagent.risk import PolicyDecision
@@ -123,6 +129,19 @@ class PendingApproval:
     decided_by: str | None = None
     decided_at: datetime | None = None
     reason: str = ""
+    run_id: str | None = None
+    argument_digest: str = ""
+    actor_id: str | None = None
+    expires_at: datetime | None = None
+    _event: asyncio.Event = field(default_factory=asyncio.Event, repr=False, compare=False)
+
+    async def wait(self) -> None:
+        """Wait until this approval is resolved."""
+        await self._event.wait()
+
+    def notify(self) -> None:
+        """Wake any waiter when resolved."""
+        self._event.set()
 
 
 class AdminApprovalStore:
@@ -138,12 +157,20 @@ class AdminApprovalStore:
         method: str,
         target: str | None = None,
         summary: str = "",
+        run_id: str | None = None,
+        argument_digest: str = "",
+        actor_id: str | None = None,
+        expires_at: datetime | None = None,
     ) -> PendingApproval:
         item = PendingApproval(
             approval_id=approval_id,
             method=method,
             target=target,
             summary=summary,
+            run_id=run_id,
+            argument_digest=argument_digest,
+            actor_id=actor_id,
+            expires_at=expires_at,
         )
         self._items[approval_id] = item
         return item
@@ -166,6 +193,7 @@ class AdminApprovalStore:
         item.decided_by = actor_id
         item.decided_at = datetime.now(UTC)
         item.reason = reason
+        item.notify()
         return item
 
     def list_all(self) -> list[PendingApproval]:
@@ -234,6 +262,9 @@ class AdminAPIConfig:
     allowed_origins: tuple[str, ...] = ()
     allow_remote: bool = False
     tls_enabled: bool = False
+    tls_cert_file: Path | None = None
+    tls_key_file: Path | None = None
+    web_dist_dir: Path | None = None
     default_locale: AdminLocale = DEFAULT_ADMIN_LOCALE
     cookie_name: str = "tgagent_admin_session"
 
@@ -265,6 +296,7 @@ class AdminAPIContext:
     stop_callback: Callable[[str], Awaitable[dict[str, Any]] | dict[str, Any]] | None = None
     runtime_locale: AdminLocale = DEFAULT_ADMIN_LOCALE
     account_manager: AccountLifecycleManager | None = None
+    run_manager: AdminRunManager | None = None
 
 
 class _APIError(Exception):
@@ -375,7 +407,19 @@ class AdminRouter:
         locale = self.context.runtime_locale
 
         try:
+            if (
+                method in ("GET", "HEAD")
+                and not path.startswith("/api/")
+                and self.config.web_dist_dir is not None
+            ):
+                await self._serve_static(send, method, path)
+                return
+
             locale = self._resolve_locale(headers, query, default=self.context.runtime_locale)
+            if method == "POST" and path == "/api/v1/auth/session":
+                await self._handle_create_session(send, raw_body, headers, locale)
+                return
+
             actor, session = self._authenticate(headers)
             if actor.role not in VALID_ADMIN_ROLES:
                 raise _APIError(403, "invalid_role")
@@ -400,6 +444,18 @@ class AdminRouter:
                     raise _APIError(409, "idempotency_conflict")
                 if cached_body is not None:
                     await self._send_json(send, cached_status, cached_body, headers)
+                    return
+
+            if method == "DELETE" and path == "/api/v1/auth/session":
+                await self._handle_delete_session(send, session, headers, locale)
+                return
+
+            if method == "GET" and path.startswith("/api/v1/runs/") and path.endswith("/events"):
+                run_id = path.removeprefix("/api/v1/runs/").removesuffix("/events")
+                accept = headers.get("accept", "")
+                fmt = query.get("format", [""])[0]
+                if "text/event-stream" in accept and fmt != "json":
+                    await self._stream_run_events(send, run_id, actor, headers)
                     return
 
             status_code, body = await self._dispatch(method, path, raw_body, actor, locale)
@@ -622,6 +678,12 @@ class AdminRouter:
 
         if path == "/api/v1/accounts" or path.startswith("/api/v1/accounts/"):
             return await self._handle_accounts(method, path, raw_body, actor, locale)
+
+        if path == "/api/v1/runs" or path.startswith("/api/v1/runs/"):
+            return await self._handle_runs(method, path, raw_body, actor, locale)
+
+        if path == "/api/v1/conversations" or path.startswith("/api/v1/conversations/"):
+            return await self._handle_conversations(method, path, actor)
 
         if method == "GET" and path == "/api/v1/approvals":
             return await self._handle_list_approvals(actor)
@@ -1400,12 +1462,309 @@ class AdminRouter:
             **extra,
         }
 
+    async def _handle_runs(
+        self,
+        method: str,
+        path: str,
+        raw_body: bytes,
+        actor: AdminActor,
+        locale: AdminLocale,
+    ) -> tuple[int, dict[str, Any]]:
+        manager = self.context.run_manager
+        if manager is None:
+            raise _APIError(503, "service_unavailable")
+
+        if method == "GET" and path == "/api/v1/runs":
+            runs = [
+                r.to_dict()
+                for r in manager.list_runs()
+                if not actor.allowed_scopes
+                or r.account_id is None
+                or r.account_id in actor.allowed_scopes
+                or f"account={r.account_id}" in actor.allowed_scopes
+            ]
+            return 200, {"items": runs}
+
+        if method == "POST" and path == "/api/v1/runs":
+            self._require_role(actor, frozenset({"owner", "operator"}))
+            body = self._parse_json(raw_body)
+            prompt = str(body.get("prompt", "")).strip()
+            if not prompt:
+                raise _APIError(400, "invalid_request", details={"field": "prompt"})
+            account_id = body.get("account_id")
+            if account_id is not None:
+                account_id = str(account_id).strip() or None
+            self._require_scope(actor, account_id)
+            self._check_policy("admin.runs.create", target=account_id)
+            conversation_id = body.get("conversation_id")
+            if conversation_id is not None:
+                conversation_id = str(conversation_id).strip() or None
+            req_locale = normalize_admin_locale(
+                str(body["locale"]) if body.get("locale") is not None else locale
+            )
+            record = await manager.start_run(
+                prompt,
+                actor_id=actor.actor_id,
+                locale=req_locale,
+                conversation_id=conversation_id,
+                account_id=account_id,
+            )
+            await self._record_audit(
+                actor=actor,
+                tool_name="admin.run.create",
+                summary={"run_id": record.run_id, "account_id": account_id},
+            )
+            return 202, {
+                "ok": True,
+                "message": localize("run_started", locale, run_id=record.run_id),
+                "run": record.to_dict(),
+            }
+
+        if method == "GET" and path.startswith("/api/v1/runs/"):
+            if path.endswith("/events"):
+                run_id = path.removeprefix("/api/v1/runs/").removesuffix("/events")
+                found_run = manager.get_run(run_id)
+                if found_run is None:
+                    raise _APIError(404, "not_found")
+                self._require_scope(actor, found_run.account_id)
+                return 200, {
+                    "run_id": found_run.run_id,
+                    "status": found_run.status,
+                    "events": list(found_run.events),
+                    "pending_approval_ids": list(found_run.pending_approval_ids),
+                }
+            run_id = path.removeprefix("/api/v1/runs/")
+            found_run = manager.get_run(run_id)
+            if found_run is None:
+                raise _APIError(404, "not_found")
+            self._require_scope(actor, found_run.account_id)
+            return 200, {"run": found_run.to_dict()}
+
+        raise _APIError(404, "unsupported_endpoint")
+
+    async def _handle_conversations(
+        self,
+        method: str,
+        path: str,
+        actor: AdminActor,
+    ) -> tuple[int, dict[str, Any]]:
+        if method != "GET":
+            raise _APIError(405, "method_not_allowed")
+        if self.context.storage is None:
+            raise _APIError(503, "service_unavailable")
+
+        if path == "/api/v1/conversations":
+            convs = await self.context.storage.conversations.list_conversations(limit=50)
+            items = [
+                {
+                    "id": c.id,
+                    "title": _redact_value(c.title, self._known_secrets),
+                    "account_id": c.account_id,
+                    "updated_at": c.updated_at.isoformat(),
+                }
+                for c in convs
+                if not actor.allowed_scopes
+                or c.account_id in actor.allowed_scopes
+                or f"account={c.account_id}" in actor.allowed_scopes
+            ]
+            return 200, {"items": items}
+
+        if path.startswith("/api/v1/conversations/") and path.endswith("/messages"):
+            conv_id = path.removeprefix("/api/v1/conversations/").removesuffix("/messages")
+            conv = await self.context.storage.conversations.get_conversation(conv_id)
+            if conv is None:
+                raise _APIError(404, "not_found")
+            self._require_scope(actor, conv.account_id)
+            msgs = await self.context.storage.conversations.get_messages(conv_id, limit=200)
+            items = [
+                {
+                    "id": m.id,
+                    "role": m.role,
+                    "content": _redact_value(m.content, self._known_secrets),
+                    "created_at": m.created_at.isoformat(),
+                }
+                for m in msgs
+            ]
+            return 200, {"conversation_id": conv_id, "items": items}
+
+        raise _APIError(404, "unsupported_endpoint")
+
+    async def _handle_create_session(
+        self,
+        send: Callable[[dict[str, Any]], Awaitable[None]],
+        raw_body: bytes,
+        req_headers: dict[str, str],
+        locale: AdminLocale,
+    ) -> None:
+        body = self._parse_json(raw_body)
+        token = str(body.get("token", "")).strip()
+        if not token:
+            raise _APIError(401, "auth_required")
+        matched: AdminCredential | None = None
+        for cred in self._credentials:
+            if hmac.compare_digest(token, cred.token):
+                matched = cred
+                break
+        if matched is None:
+            raise _APIError(401, "invalid_credentials")
+        sess_id = secrets.token_urlsafe(24)
+        csrf_token = secrets.token_urlsafe(24)
+        session = AdminSession(
+            session_id=sess_id,
+            csrf_token=csrf_token,
+            actor_id=matched.actor_id,
+            role=matched.role,
+            locale=matched.locale,
+            allowed_scopes=matched.allowed_scopes,
+        )
+        self._sessions.append(session)
+        cookie_parts = [
+            f"{self.config.cookie_name}={sess_id}",
+            "HttpOnly",
+            "SameSite=Strict",
+            "Path=/",
+        ]
+        if self.config.tls_enabled:
+            cookie_parts.append("Secure")
+        payload = {
+            "ok": True,
+            "message": localize("auth_session_created", locale),
+            "csrf_token": csrf_token,
+            "actor": {
+                "actor_id": matched.actor_id,
+                "role": matched.role,
+                "locale": matched.locale,
+            },
+        }
+        await self._send_json(
+            send,
+            200,
+            payload,
+            req_headers,
+            extra_headers=[(b"set-cookie", "; ".join(cookie_parts).encode("latin-1"))],
+        )
+
+    async def _handle_delete_session(
+        self,
+        send: Callable[[dict[str, Any]], Awaitable[None]],
+        session: AdminSession | None,
+        req_headers: dict[str, str],
+        locale: AdminLocale,
+    ) -> None:
+        if session is not None and session in self._sessions:
+            self._sessions.remove(session)
+        clear_cookie = f"{self.config.cookie_name}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0"
+        await self._send_json(
+            send,
+            200,
+            {"ok": True, "message": localize("auth_session_closed", locale)},
+            req_headers,
+            extra_headers=[(b"set-cookie", clear_cookie.encode("latin-1"))],
+        )
+
+    async def _stream_run_events(
+        self,
+        send: Callable[[dict[str, Any]], Awaitable[None]],
+        run_id: str,
+        actor: AdminActor,
+        req_headers: dict[str, str],
+    ) -> None:
+        manager = self.context.run_manager
+        if manager is None:
+            raise _APIError(503, "service_unavailable")
+        record = manager.get_run(run_id)
+        if record is None:
+            raise _APIError(404, "not_found")
+        self._require_scope(actor, record.account_id)
+
+        resp_headers: list[tuple[bytes, bytes]] = [
+            (b"content-type", b"text/event-stream; charset=utf-8"),
+            (b"cache-control", b"no-cache"),
+            (b"x-content-type-options", b"nosniff"),
+        ]
+        origin = req_headers.get("origin")
+        if origin and origin in self.config.allowed_origins:
+            resp_headers.append((b"access-control-allow-origin", origin.encode("latin-1")))
+            resp_headers.append((b"vary", b"Origin"))
+        await send({"type": "http.response.start", "status": 200, "headers": resp_headers})
+
+        cursor = 0
+        while True:
+            while cursor < len(record.events):
+                ev = record.events[cursor]
+                cursor += 1
+                chunk = f"data: {json.dumps(ev, ensure_ascii=False)}\n\n".encode()
+                await send({"type": "http.response.body", "body": chunk, "more_body": True})
+            if record.status in ("completed", "failed", "cancelled"):
+                done_payload = {
+                    "kind": "run_state",
+                    "status": record.status,
+                    "answer": record.answer,
+                    "error": record.error,
+                    "conversation_id": record.conversation_id,
+                }
+                chunk = f"data: {json.dumps(done_payload, ensure_ascii=False)}\n\n".encode()
+                await send({"type": "http.response.body", "body": chunk, "more_body": False})
+                return
+            try:
+                async with asyncio.timeout(1.0):
+                    await record.wait_for_update()
+            except TimeoutError:
+                await send(
+                    {"type": "http.response.body", "body": b": keepalive\n\n", "more_body": True}
+                )
+
+    async def _serve_static(
+        self,
+        send: Callable[[dict[str, Any]], Awaitable[None]],
+        method: str,
+        path: str,
+    ) -> None:
+        dist_dir = self.config.web_dist_dir
+        if dist_dir is None or not dist_dir.is_dir():
+            raise _APIError(404, "not_found")
+        resolved_root = dist_dir.resolve()
+        rel = path.lstrip("/") or "index.html"
+        if "\x00" in rel:
+            raise _APIError(400, "invalid_request")
+        candidate = (resolved_root / rel).resolve()
+        if not candidate.is_relative_to(resolved_root):
+            raise _APIError(403, "forbidden")
+        if not candidate.is_file():
+            if "." in Path(rel).name:
+                raise _APIError(404, "not_found")
+            candidate = (resolved_root / "index.html").resolve()
+            if not candidate.is_file():
+                raise _APIError(404, "not_found")
+
+        content_type, _ = mimetypes.guess_type(candidate.name)
+        ctype = content_type or "application/octet-stream"
+        if ctype.startswith("text/") or ctype in ("application/javascript", "application/json"):
+            ctype = f"{ctype}; charset=utf-8"
+        raw = candidate.read_bytes()
+        headers: list[tuple[bytes, bytes]] = [
+            (b"content-type", ctype.encode("ascii")),
+            (b"content-length", str(len(raw)).encode("ascii")),
+            (b"x-content-type-options", b"nosniff"),
+            (b"x-frame-options", b"DENY"),
+            (b"referrer-policy", b"no-referrer"),
+            (
+                b"content-security-policy",
+                b"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'",
+            ),
+        ]
+        await send({"type": "http.response.start", "status": 200, "headers": headers})
+        body = b"" if method == "HEAD" else raw
+        await send({"type": "http.response.body", "body": body, "more_body": False})
+
     async def _send_json(
         self,
         send: Callable[[dict[str, Any]], Awaitable[None]],
         status_code: int,
         payload: dict[str, Any],
         req_headers: dict[str, str],
+        *,
+        extra_headers: list[tuple[bytes, bytes]] | None = None,
     ) -> None:
         raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         resp_headers: list[tuple[bytes, bytes]] = [
@@ -1413,6 +1772,8 @@ class AdminRouter:
             (b"content-length", str(len(raw)).encode("ascii")),
             (b"cache-control", b"no-store"),
         ]
+        if extra_headers:
+            resp_headers.extend(extra_headers)
         origin = req_headers.get("origin")
         if origin and origin in self.config.allowed_origins:
             resp_headers.append((b"access-control-allow-origin", origin.encode("latin-1")))
@@ -1461,10 +1822,22 @@ class AdminAPIServer:
         self.bound_port: int = 0
 
     async def start(self) -> None:
+        ssl_ctx: ssl.SSLContext | None = None
+        if self.config.tls_enabled:
+            if self.config.tls_cert_file is None or self.config.tls_key_file is None:
+                raise ValueError("tls_enabled=True requires tls_cert_file and tls_key_file")
+            if not self.config.tls_cert_file.is_file() or not self.config.tls_key_file.is_file():
+                raise ValueError("Configured TLS certificate or key file does not exist")
+            ssl_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            ssl_ctx.load_cert_chain(
+                certfile=str(self.config.tls_cert_file),
+                keyfile=str(self.config.tls_key_file),
+            )
         self._server = await asyncio.start_server(
             self._handle_client,
             host=self.config.host,
             port=self.config.port,
+            ssl=ssl_ctx,
         )
         sockets = self._server.sockets
         if sockets:
@@ -1506,8 +1879,7 @@ class AdminAPIServer:
             body = await reader.readexactly(content_length) if content_length > 0 else b""
             sent_body = False
             status_code = 200
-            resp_headers: list[tuple[bytes, bytes]] = []
-            resp_chunks: list[bytes] = []
+            headers_sent = False
 
             async def receive() -> dict[str, Any]:
                 nonlocal sent_body
@@ -1517,12 +1889,26 @@ class AdminAPIServer:
                 return {"type": "http.request", "body": body, "more_body": False}
 
             async def send(message: dict[str, Any]) -> None:
-                nonlocal status_code, resp_headers
+                nonlocal status_code, headers_sent
                 if message["type"] == "http.response.start":
                     status_code = int(message["status"])
                     resp_headers = list(message.get("headers", []))
+                    try:
+                        phrase = HTTPStatus(status_code).phrase
+                    except ValueError:
+                        phrase = "OK"
+                    header_lines = [f"HTTP/1.1 {status_code} {phrase}\r\n".encode("latin-1")]
+                    for k, v in resp_headers:
+                        header_lines.append(k + b": " + v + b"\r\n")
+                    header_lines.append(b"connection: close\r\n\r\n")
+                    writer.write(b"".join(header_lines))
+                    await writer.drain()
+                    headers_sent = True
                 elif message["type"] == "http.response.body":
-                    resp_chunks.append(bytes(message.get("body", b"")))
+                    chunk = bytes(message.get("body", b""))
+                    if chunk:
+                        writer.write(chunk)
+                        await writer.drain()
 
             scope: dict[str, Any] = {
                 "type": "http",
@@ -1534,12 +1920,6 @@ class AdminAPIServer:
                 "headers": raw_headers,
             }
             await self.app(scope, receive, send)
-            header_lines = [f"HTTP/1.1 {status_code} OK\r\n".encode("latin-1")]
-            for k, v in resp_headers:
-                header_lines.append(k + b": " + v + b"\r\n")
-            header_lines.append(b"connection: close\r\n\r\n")
-            writer.write(b"".join(header_lines) + b"".join(resp_chunks))
-            await writer.drain()
         finally:
             writer.close()
             await writer.wait_closed()

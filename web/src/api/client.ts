@@ -1,14 +1,20 @@
 import type {
+  AccountItem,
   AdminLocale,
   ApprovalItem,
   AuditItem,
   BudgetsResponse,
   ConsentItem,
+  ConversationItem,
+  ConversationMessage,
   DashboardSnapshot,
   HealthResponse,
+  JobItem,
   MemoryItem,
   NotificationItem,
   ProfileItem,
+  RunItem,
+  SettingsSnapshot,
   StatusResponse,
   SubscriptionItem,
 } from "../types/api";
@@ -100,6 +106,22 @@ export class AdminApiClient {
     return parsed as T;
   }
 
+  private async requestOptional<T>(
+    path: string,
+    auth: AuthCredentials,
+    locale: AdminLocale,
+    fallback: T
+  ): Promise<T> {
+    try {
+      return await this.request<T>(path, auth, locale);
+    } catch (err) {
+      if (err instanceof ApiClientError && (err.status === 404 || err.status === 503)) {
+        return fallback;
+      }
+      throw err;
+    }
+  }
+
   async fetchSnapshot(auth: AuthCredentials, locale: AdminLocale): Promise<DashboardSnapshot> {
     const [
       health,
@@ -112,6 +134,11 @@ export class AdminApiClient {
       notifications,
       memory,
       audit,
+      jobs,
+      accounts,
+      conversations,
+      runs,
+      settingsResp,
     ] = await Promise.all([
       this.request<HealthResponse>("/api/v1/health", auth, locale),
       this.request<StatusResponse>("/api/v1/status", auth, locale),
@@ -123,7 +150,24 @@ export class AdminApiClient {
       this.request<{ items: NotificationItem[] }>("/api/v1/notifications", auth, locale),
       this.request<{ items: MemoryItem[] }>("/api/v1/memory", auth, locale),
       this.request<{ items: AuditItem[] }>("/api/v1/audit", auth, locale),
+      this.requestOptional<{ items: JobItem[] }>("/api/v1/jobs", auth, locale, { items: [] }),
+      this.requestOptional<{ items: AccountItem[] }>("/api/v1/accounts", auth, locale, { items: [] }),
+      this.requestOptional<{ items: ConversationItem[] }>("/api/v1/conversations", auth, locale, {
+        items: [],
+      }),
+      this.requestOptional<{ items: RunItem[] }>("/api/v1/runs", auth, locale, { items: [] }),
+      this.requestOptional<{ settings?: SettingsSnapshot } | SettingsSnapshot>(
+        "/api/v1/settings",
+        auth,
+        locale,
+        {}
+      ),
     ]);
+
+    const settingsObj =
+      settingsResp && typeof settingsResp === "object" && "settings" in settingsResp
+        ? (settingsResp.settings ?? null)
+        : (settingsResp as SettingsSnapshot);
 
     return {
       health,
@@ -136,6 +180,11 @@ export class AdminApiClient {
       notifications: notifications.items ?? [],
       memory: memory.items ?? [],
       audit: audit.items ?? [],
+      jobs: jobs.items ?? [],
+      accounts: accounts.items ?? [],
+      conversations: conversations.items ?? [],
+      runs: runs.items ?? [],
+      settings: settingsObj && Object.keys(settingsObj).length > 0 ? settingsObj : null,
     };
   }
 
@@ -192,5 +241,150 @@ export class AdminApiClient {
         idempotencyPrefix: `reconcile-${notificationId}`,
       }
     );
+  }
+
+  async startRun(
+    auth: AuthCredentials,
+    locale: AdminLocale,
+    payload: { prompt: string; conversation_id?: string | null; account_id?: string | null }
+  ): Promise<{ ok: boolean; message: string; run: RunItem }> {
+    return this.request("/api/v1/runs", auth, locale, {
+      method: "POST",
+      body: {
+        prompt: payload.prompt,
+        ...(payload.conversation_id ? { conversation_id: payload.conversation_id } : {}),
+        ...(payload.account_id ? { account_id: payload.account_id } : {}),
+      },
+      idempotencyPrefix: "run",
+    });
+  }
+
+  async getRun(
+    auth: AuthCredentials,
+    locale: AdminLocale,
+    runId: string
+  ): Promise<{ run: RunItem }> {
+    return this.request(`/api/v1/runs/${encodeURIComponent(runId)}`, auth, locale);
+  }
+
+  async getConversationMessages(
+    auth: AuthCredentials,
+    locale: AdminLocale,
+    conversationId: string
+  ): Promise<{ conversation_id: string; items: ConversationMessage[] }> {
+    return this.request(
+      `/api/v1/conversations/${encodeURIComponent(conversationId)}/messages`,
+      auth,
+      locale
+    );
+  }
+
+  async createJob(
+    auth: AuthCredentials,
+    locale: AdminLocale,
+    payload: { name: string; prompt: string; schedule_kind: string; schedule_expr: string }
+  ): Promise<{ ok: boolean; message: string }> {
+    return this.request("/api/v1/jobs", auth, locale, {
+      method: "POST",
+      body: payload,
+      idempotencyPrefix: `job-create-${payload.name}`,
+    });
+  }
+
+  async toggleJob(
+    auth: AuthCredentials,
+    locale: AdminLocale,
+    jobId: string,
+    enabled: boolean
+  ): Promise<{ ok: boolean; message: string }> {
+    return this.request(`/api/v1/jobs/${encodeURIComponent(jobId)}`, auth, locale, {
+      method: "PATCH",
+      body: { enabled },
+      idempotencyPrefix: `job-toggle-${jobId}-${enabled}`,
+    });
+  }
+
+  async deleteJob(
+    auth: AuthCredentials,
+    locale: AdminLocale,
+    jobId: string
+  ): Promise<{ ok: boolean; message: string }> {
+    return this.request(`/api/v1/jobs/${encodeURIComponent(jobId)}`, auth, locale, {
+      method: "DELETE",
+      idempotencyPrefix: `job-del-${jobId}`,
+    });
+  }
+
+  async createSubscription(
+    auth: AuthCredentials,
+    locale: AdminLocale,
+    payload: { chat_id: number; event_type: string; scope_key?: string }
+  ): Promise<{ ok: boolean; message: string }> {
+    return this.request("/api/v1/subscriptions", auth, locale, {
+      method: "POST",
+      body: payload,
+      idempotencyPrefix: `sub-create-${payload.chat_id}`,
+    });
+  }
+
+  async toggleSubscription(
+    auth: AuthCredentials,
+    locale: AdminLocale,
+    subId: string,
+    paused: boolean
+  ): Promise<{ ok: boolean; message: string }> {
+    return this.request(`/api/v1/subscriptions/${encodeURIComponent(subId)}`, auth, locale, {
+      method: "PATCH",
+      body: { paused },
+      idempotencyPrefix: `sub-toggle-${subId}-${paused}`,
+    });
+  }
+
+  async updateSettings(
+    auth: AuthCredentials,
+    locale: AdminLocale,
+    payload: Record<string, unknown>
+  ): Promise<{ ok: boolean; message: string }> {
+    return this.request("/api/v1/settings", auth, locale, {
+      method: "PATCH",
+      body: payload,
+      idempotencyPrefix: "settings-patch",
+    });
+  }
+
+  async createProfile(
+    auth: AuthCredentials,
+    locale: AdminLocale,
+    payload: { persona_id: string; name: string; locale: AdminLocale }
+  ): Promise<{ ok: boolean; message: string }> {
+    return this.request("/api/v1/profiles", auth, locale, {
+      method: "POST",
+      body: payload,
+      idempotencyPrefix: `profile-create-${payload.persona_id}`,
+    });
+  }
+
+  async pauseAccount(
+    auth: AuthCredentials,
+    locale: AdminLocale,
+    accountId: string
+  ): Promise<{ ok: boolean; message: string }> {
+    return this.request(`/api/v1/accounts/${encodeURIComponent(accountId)}/pause`, auth, locale, {
+      method: "POST",
+      body: { reason: "web ui pause" },
+      idempotencyPrefix: `acct-pause-${accountId}`,
+    });
+  }
+
+  async resumeAccount(
+    auth: AuthCredentials,
+    locale: AdminLocale,
+    accountId: string
+  ): Promise<{ ok: boolean; message: string }> {
+    return this.request(`/api/v1/accounts/${encodeURIComponent(accountId)}/resume`, auth, locale, {
+      method: "POST",
+      body: {},
+      idempotencyPrefix: `acct-resume-${accountId}`,
+    });
   }
 }

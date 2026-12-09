@@ -102,7 +102,8 @@ signature and then call it, rather than guessing.
 flowchart TB
     subgraph IF["Interfaces (swappable)"]
         CLI["CLI (typer + rich)"]
-        FUT["future: web / HTTP / Telegram control chat"]
+        CTRL["TelegramControlBridge + AutoReply"]
+        WEB["Admin API (admin_api.py) + Web UI (web/; runtime wiring in B21)"]
     end
 
     subgraph CORE["Agent core"]

@@ -717,6 +717,10 @@ _CATALOG: dict[str, dict[AdminLocale, str]] = {
         "ru": "⚠️ Ошибка выполнения: {error}",
         "en": "⚠️ That failed: {error}",
     },
+    "control_llm_transient_error": {
+        "ru": "⚠️ Модель временно перегружена или недоступна после повторных попыток: {error}",
+        "en": "⚠️ The language model is temporarily overloaded or unavailable after retries: {error}",
+    },
     "control_step": {
         "ru": "шаг {step}",
         "en": "step {step}",

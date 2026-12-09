@@ -591,6 +591,7 @@ Docker, Railway, Fly, and a bare `tgagent serve` are covered in
 | Runs 15–30 min, then answers nothing | a silently dead socket; `agent ping` shows `last heard from Telegram` |
 | A scheduled task never fires | no scheduler in that process — `tgagent listen` runs one by default |
 | A task runs but does nothing | policy refuses it unattended; `schedule_create` reports that at setup |
+| `tgagent serve` ignores `agent ...` in chats | `control.enabled` defaults to `false` — set `TGAGENT_CONTROL__ENABLED=true` or use `tgagent listen` |
 | "Automatic replies are switched off" | set `TGAGENT_AUTOREPLY__ENABLED=true`, then restart |
 | A plugin is installed but idle | `agent plugin info <name>` says why — usually a missing requirement |
 
@@ -601,18 +602,23 @@ Each of these, with the reasoning and the fix, is in
 
 ```
 src/tgagent/
-├── agent/           the run loop, prompts, context compaction
-├── config/          settings, policy, runtime-settable overrides
-├── interfaces/      CLI · Telegram control bridge · autoreply · admin · help
-├── llm/             provider-neutral types, Anthropic + OpenAI adapters, retry
+├── agent/           the run loop, prompts, context compaction, budgets
+├── config/          settings, policy, runtime-settable overrides, accounts
+├── interfaces/      CLI · Telegram control · autoreply · Admin API · i18n
+├── llm/             provider-neutral types, Anthropic + OpenAI adapters, profiles
+├── media/           opt-in bounded voice (STT/TTS), OCR, video pipeline
+├── memory/          scoped embeddings, hybrid lexical/semantic RAG, summarizer
 ├── observability/   structured logging, redaction
+├── persona/         versioned persona profiles, resolver, disclosure
 ├── plugins/         manifest · loader · installer · the two built-ins
 ├── sandbox/         subprocess and Docker backends, the RPC bridge
-├── scheduler/       cron/interval/once triggers and the tick loop
-├── security/        risk classification, permission engine, trust fencing
-├── storage/         SQLite, migrations, repositories
-├── telegram/        client lifecycle, the policed gateway, history, media
+├── scheduler/       durable tasks, leases, subscriptions, owner outbox
+├── security/        risk classification, permission engine, crypto/vaults, consent
+├── storage/         SQLite (default), optional PostgreSQL/pgvector, portability
+├── telegram/        client lifecycle, gateway, accounts/locks, history, media
 └── tools/           curated tools, api search, python, memory, schedule
+
+web/                 React/TS/Vite operator console (`AdminRouter` wiring in B21)
 ```
 
 About 20k lines of source, 9k of tests, 25 documents. The dependency direction is

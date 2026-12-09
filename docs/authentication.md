@@ -112,7 +112,7 @@ For Docker, sign in through an interactive run into the same volume the daemon
 uses:
 
 ```bash
-docker compose run --rm tgagent login
+docker compose run --rm tgagent tgagent login
 docker compose up -d
 ```
 

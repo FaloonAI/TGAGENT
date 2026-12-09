@@ -37,7 +37,12 @@ from tgagent.llm.base import (
     negotiate_messages,
     system_text,
 )
-from tgagent.llm.retry import retry_async
+from tgagent.llm.retry import (
+    extract_retry_after,
+    is_transient_api_error,
+    retry_async,
+    retry_stream_async,
+)
 from tgagent.llm.tokens import estimate_text_tokens
 from tgagent.observability.logging import get_logger
 from tgagent.observability.redaction import redact_text
@@ -122,64 +127,75 @@ class OpenAICompatibleProvider:
         request["stream"] = True
         request["stream_options"] = {"include_usage": True}
 
-        text_parts: list[str] = []
-        # Tool calls arrive as indexed fragments that must be reassembled.
-        tool_fragments: dict[int, dict[str, Any]] = {}
-        finish_reason: str | None = None
-        usage = Usage()
+        async def open_stream() -> AsyncIterator[StreamEvent]:
+            text_parts: list[str] = []
+            # Tool calls arrive as indexed fragments that must be reassembled.
+            tool_fragments: dict[int, dict[str, Any]] = {}
+            finish_reason: str | None = None
+            usage = Usage()
 
-        try:
-            response = await self._client.chat.completions.create(**request)
-            async for chunk in response:
-                if getattr(chunk, "usage", None):
-                    usage = _usage_from(chunk.usage)
-                for choice in getattr(chunk, "choices", None) or []:
-                    if choice.finish_reason:
-                        finish_reason = choice.finish_reason
-                    delta = getattr(choice, "delta", None)
-                    if delta is None:
-                        continue
-                    if getattr(delta, "content", None):
-                        text_parts.append(delta.content)
-                        yield StreamEvent(kind="text", text=delta.content)
-                    for fragment in getattr(delta, "tool_calls", None) or []:
-                        slot = tool_fragments.setdefault(
-                            fragment.index, {"id": "", "name": "", "arguments": ""}
-                        )
-                        if fragment.id:
-                            slot["id"] = fragment.id
-                        fn = getattr(fragment, "function", None)
-                        if fn is not None:
-                            if fn.name:
-                                slot["name"] = fn.name
-                            if fn.arguments:
-                                slot["arguments"] += fn.arguments
-        except Exception as exc:
-            raise self._translate_error(exc) from exc
+            try:
+                response = await self._client.chat.completions.create(**request)
+                async for chunk in response:
+                    if getattr(chunk, "usage", None):
+                        usage = _usage_from(chunk.usage)
+                    for choice in getattr(chunk, "choices", None) or []:
+                        if choice.finish_reason:
+                            finish_reason = choice.finish_reason
+                        delta = getattr(choice, "delta", None)
+                        if delta is None:
+                            continue
+                        if getattr(delta, "content", None):
+                            text_parts.append(delta.content)
+                            yield StreamEvent(kind="text", text=delta.content)
+                        for fragment in getattr(delta, "tool_calls", None) or []:
+                            slot = tool_fragments.setdefault(
+                                fragment.index, {"id": "", "name": "", "arguments": ""}
+                            )
+                            if fragment.id:
+                                slot["id"] = fragment.id
+                            fn = getattr(fragment, "function", None)
+                            if fn is not None:
+                                if fn.name:
+                                    slot["name"] = fn.name
+                                if fn.arguments:
+                                    slot["arguments"] += fn.arguments
+            except Exception as exc:
+                raise self._translate_error(exc) from exc
 
-        parts: list[Any] = []
-        if text := "".join(text_parts):
-            parts.append(TextPart(text))
-        # Reassembled in index order: fragments arrive interleaved.
-        calls = [
-            ToolCallPart(
-                id=slot["id"] or f"call_{index}",
-                name=slot["name"],
-                arguments=_parse_arguments(slot["arguments"], slot["name"]),
+            parts: list[Any] = []
+            if text := "".join(text_parts):
+                parts.append(TextPart(text))
+            # Reassembled in index order: fragments arrive interleaved.
+            calls = [
+                ToolCallPart(
+                    id=slot["id"] or f"call_{index}",
+                    name=slot["name"],
+                    arguments=_parse_arguments(slot["arguments"], slot["name"]),
+                )
+                for index, slot in enumerate(tool_fragments[i] for i in sorted(tool_fragments))
+            ]
+            parts.extend(calls)
+            for call in calls:
+                yield StreamEvent(kind="tool_call", tool_call=call)
+
+            completion = Completion(
+                message=Message(role=Role.ASSISTANT, content=parts),
+                stop_reason=_FINISH_REASONS.get(finish_reason or "", StopReason.OTHER),
+                usage=usage,
+                model=self.model,
             )
-            for index, slot in enumerate(tool_fragments[i] for i in sorted(tool_fragments))
-        ]
-        parts.extend(calls)
-        for call in calls:
-            yield StreamEvent(kind="tool_call", tool_call=call)
+            yield StreamEvent(kind="done", completion=completion)
 
-        completion = Completion(
-            message=Message(role=Role.ASSISTANT, content=parts),
-            stop_reason=_FINISH_REASONS.get(finish_reason or "", StopReason.OTHER),
-            usage=usage,
-            model=self.model,
-        )
-        yield StreamEvent(kind="done", completion=completion)
+        async for event in retry_stream_async(
+            open_stream,
+            is_content=lambda ev: ev.kind in ("text", "thinking", "tool_call"),
+            max_retries=self._settings.max_retries,
+            base_delay=self._settings.retry_base_delay,
+            max_delay=self._settings.retry_max_delay,
+            description=f"openai.chat.completions.stream({self.model})",
+        ):
+            yield event
 
     def estimate_tokens(self, text: str) -> int:
         return estimate_text_tokens(text)
@@ -330,20 +346,31 @@ class OpenAICompatibleProvider:
         if isinstance(exc, LLMError):
             return exc
         if isinstance(exc, o.RateLimitError):
-            return LLMTransientError(f"Rate limited: {exc}")
+            return LLMTransientError(
+                redact_text(f"Rate limited: {exc}"),
+                retry_after=extract_retry_after(exc),
+            )
         if isinstance(exc, (o.APIConnectionError, o.APITimeoutError)):
-            return LLMTransientError(f"Connection problem: {exc}")
+            return LLMTransientError(redact_text(f"Connection problem: {exc}"))
         if isinstance(exc, o.APIStatusError):
-            if exc.status_code >= 500:
-                return LLMTransientError(f"Server error {exc.status_code}: {exc}")
+            if exc.status_code >= 500 or exc.status_code == 429:
+                return LLMTransientError(
+                    redact_text(f"Server error {exc.status_code}: {exc}"),
+                    retry_after=extract_retry_after(exc),
+                )
             if isinstance(exc, o.AuthenticationError):
                 return LLMConfigError(
                     "The provider rejected the API key. Set TGAGENT_LLM__API_KEY."
                 )
             if exc.status_code == 404:
                 return self._explain_not_found(exc)
-            return LLMError(f"Request rejected ({exc.status_code}): {exc}")
-        return LLMError(f"Request failed: {exc}")
+            return LLMError(redact_text(f"Request rejected ({exc.status_code}): {exc}"))
+        if isinstance(exc, o.APIError) and is_transient_api_error(exc):
+            return LLMTransientError(
+                redact_text(f"Server/stream transient error: {exc}"),
+                retry_after=extract_retry_after(exc),
+            )
+        return LLMError(redact_text(f"Request failed: {exc}"))
 
     def _explain_not_found(self, exc: Any) -> LLMConfigError:
         """Turn a 404 into something the operator can act on.

@@ -25,9 +25,25 @@ export interface Messages {
   cancelButton: string;
   localeSwitchLabel: string;
   themeSwitchLabel: string;
+  themeAmoled: string;
   themeDark: string;
   themeLight: string;
+  sidebarCollapse: string;
+  sidebarExpand: string;
   signOut: string;
+  authBadge: string;
+  authHeroTitle: string;
+  authHeroSubtitle: string;
+  authFeatureMemoryTitle: string;
+  authFeatureMemoryDesc: string;
+  authFeaturePolicyTitle: string;
+  authFeaturePolicyDesc: string;
+  authFeatureLoopbackTitle: string;
+  authFeatureLoopbackDesc: string;
+  authModeBearer: string;
+  authModeCookie: string;
+  authShowSecret: string;
+  authHideSecret: string;
   authTitle: string;
   authDescription: string;
   authTokenLabel: string;
@@ -132,9 +148,29 @@ export const MESSAGES: Record<AdminLocale, Messages> = {
     cancelButton: "Отмена",
     localeSwitchLabel: "Переключить язык интерфейса",
     themeSwitchLabel: "Переключить тему оформления",
+    themeAmoled: "AMOLED",
     themeDark: "Тёмная",
     themeLight: "Светлая",
+    sidebarCollapse: "Свернуть боковое меню",
+    sidebarExpand: "Развернуть боковое меню",
     signOut: "Выйти",
+    authBadge: "Локальная консоль · Zero-Storage Auth",
+    authHeroTitle: "Безопасное управление TGAGENT Next",
+    authHeroSubtitle:
+      "Единая панель контроля запусков, одобрений, бюджетов и подключённых аккаунтов Telegram.",
+    authFeatureMemoryTitle: "Токены только в памяти",
+    authFeatureMemoryDesc:
+      "Секреты не сохраняются в localStorage, sessionStorage или HTML-разметке.",
+    authFeaturePolicyTitle: "Детерминированные политики",
+    authFeaturePolicyDesc:
+      "Любое внешнее действие проходит PermissionEngine, согласия и Emergency Stop.",
+    authFeatureLoopbackTitle: "Изолированный контур",
+    authFeatureLoopbackDesc:
+      "Loopback 127.0.0.1 по умолчанию, строгий CSP и cookie-сессии с CSRF-защитой.",
+    authModeBearer: "Bearer-токен",
+    authModeCookie: "Cookie + CSRF",
+    authShowSecret: "Показать токен",
+    authHideSecret: "Скрыть токен",
     authTitle: "Вход в консоль администратора",
     authDescription:
       "Введите токен доступа администратора или используйте серверную HttpOnly-сессию с CSRF-токеном.",
@@ -239,9 +275,29 @@ export const MESSAGES: Record<AdminLocale, Messages> = {
     cancelButton: "Cancel",
     localeSwitchLabel: "Switch interface language",
     themeSwitchLabel: "Switch color theme",
+    themeAmoled: "AMOLED",
     themeDark: "Dark",
     themeLight: "Light",
+    sidebarCollapse: "Collapse sidebar",
+    sidebarExpand: "Expand sidebar",
     signOut: "Sign out",
+    authBadge: "Local Console · Zero-Storage Auth",
+    authHeroTitle: "Secure Control for TGAGENT Next",
+    authHeroSubtitle:
+      "Unified operational console for agent runs, approvals, budgets, and Telegram accounts.",
+    authFeatureMemoryTitle: "In-Memory Credentials",
+    authFeatureMemoryDesc:
+      "Tokens never touch localStorage, sessionStorage, or rendered HTML.",
+    authFeaturePolicyTitle: "Deterministic Governance",
+    authFeaturePolicyDesc:
+      "Every external action passes PermissionEngine, consent gates, and Emergency Stop.",
+    authFeatureLoopbackTitle: "Isolated Security Boundary",
+    authFeatureLoopbackDesc:
+      "Loopback 127.0.0.1 by default, strict CSP, and CSRF-protected cookie sessions.",
+    authModeBearer: "Bearer Token",
+    authModeCookie: "Cookie + CSRF",
+    authShowSecret: "Show token",
+    authHideSecret: "Hide token",
     authTitle: "Administrator Sign-In",
     authDescription:
       "Provide an administrator bearer token or use an HttpOnly cookie session with CSRF token.",

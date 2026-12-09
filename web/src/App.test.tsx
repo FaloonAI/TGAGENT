@@ -543,4 +543,58 @@ describe("B16 Web UI", () => {
     expect(window.localStorage?.length ?? 0).toBe(0);
     expect(window.sessionStorage?.length ?? 0).toBe(0);
   });
+
+  it("switches between AMOLED, Dark, and Light themes", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    expect(document.documentElement.getAttribute("data-theme")).toBe("dark");
+    const amoledBtn = screen.getByRole("button", { name: "AMOLED" });
+    const darkBtn = screen.getByRole("button", { name: "Тёмная" });
+    const lightBtn = screen.getByRole("button", { name: "Светлая" });
+
+    expect(darkBtn).toHaveAttribute("aria-pressed", "true");
+    await user.click(amoledBtn);
+    expect(document.documentElement.getAttribute("data-theme")).toBe("amoled");
+    expect(amoledBtn).toHaveAttribute("aria-pressed", "true");
+
+    await user.click(lightBtn);
+    expect(document.documentElement.getAttribute("data-theme")).toBe("light");
+    expect(lightBtn).toHaveAttribute("aria-pressed", "true");
+
+    await user.click(darkBtn);
+    expect(document.documentElement.getAttribute("data-theme")).toBe("dark");
+    expect(darkBtn).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("supports auth mode switch, secret visibility toggle, and collapsible sidebar", async () => {
+    const user = userEvent.setup();
+    const state = defaultMockState();
+    const { mockFetch } = createMockFetch(state);
+    const client = new AdminApiClient("http://127.0.0.1:8420", mockFetch);
+
+    const { container } = render(<App client={client} />);
+
+    const tokenInput = screen.getByLabelText("Bearer-токен (только в памяти)");
+    expect(tokenInput).toHaveAttribute("type", "password");
+    await user.click(screen.getByRole("button", { name: "Показать токен" }));
+    expect(tokenInput).toHaveAttribute("type", "text");
+
+    await user.click(screen.getByRole("button", { name: "Cookie + CSRF" }));
+    expect(screen.getByLabelText("CSRF-токен (для cookie-сессии)")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Bearer-токен" }));
+    await user.type(screen.getByLabelText("Bearer-токен (только в памяти)"), "test-owner-secret");
+    await user.click(screen.getByRole("button", { name: "Подключиться" }));
+
+    await waitFor(() => expect(screen.getByText("В сети (Live)")).toBeInTheDocument());
+
+    const collapseBtn = screen.getByRole("button", { name: "Свернуть боковое меню" });
+    expect(collapseBtn).toHaveAttribute("aria-expanded", "true");
+    await user.click(collapseBtn);
+
+    const expandBtn = screen.getByRole("button", { name: "Развернуть боковое меню" });
+    expect(expandBtn).toHaveAttribute("aria-expanded", "false");
+    expect(container.querySelector(".app-frame.is-collapsed")).not.toBeNull();
+  });
 });

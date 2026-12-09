@@ -1,3 +1,4 @@
+import { Check, MessageSquare, Play, ShieldAlert, Terminal, X } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
 import type { AdminApiClient, AuthCredentials } from "../api/client";
 import type { Messages } from "../i18n/messages";
@@ -131,9 +132,14 @@ export function ChatWorkspace({
     <>
       <section className="panel" aria-labelledby="chat-heading">
         <div className="panel-header">
-          <h2 id="chat-heading" className="panel-title">
-            {t.chatTitle}
-          </h2>
+          <div className="panel-title-wrap">
+            <span className="nav-icon-badge" aria-hidden="true">
+              <MessageSquare size={15} />
+            </span>
+            <h2 id="chat-heading" className="panel-title">
+              {t.chatTitle}
+            </h2>
+          </div>
           <div className="controls">
             <select
               className="select"
@@ -171,6 +177,7 @@ export function ChatWorkspace({
             />
           </div>
           <button type="submit" className="btn btn-primary" disabled={submitting}>
+            <Play size={14} aria-hidden="true" />
             {submitting ? t.chatSending : t.chatSend}
           </button>
         </form>
@@ -179,9 +186,14 @@ export function ChatWorkspace({
       {pendingApprovals.length > 0 ? (
         <section className="panel" aria-labelledby="chat-confirm-heading">
           <div className="panel-header">
-            <h2 id="chat-confirm-heading" className="panel-title">
-              {t.chatConfirmationRequired}
-            </h2>
+            <div className="panel-title-wrap">
+              <span className="nav-icon-badge" aria-hidden="true">
+                <ShieldAlert size={15} />
+              </span>
+              <h2 id="chat-confirm-heading" className="panel-title">
+                {t.chatConfirmationRequired}
+              </h2>
+            </div>
           </div>
           <div className="list-stack">
             {pendingApprovals.map((item) => (
@@ -198,6 +210,7 @@ export function ChatWorkspace({
                     disabled={busyKey === `approve:${item.approval_id}`}
                     onClick={() => onApprove(item.approval_id)}
                   >
+                    <Check size={14} aria-hidden="true" />
                     {t.approveAction}
                   </button>
                   <button
@@ -206,6 +219,7 @@ export function ChatWorkspace({
                     disabled={busyKey === `deny:${item.approval_id}`}
                     onClick={() => onDeny(item.approval_id)}
                   >
+                    <X size={14} aria-hidden="true" />
                     {t.denyAction}
                   </button>
                 </div>
@@ -218,9 +232,14 @@ export function ChatWorkspace({
       {activeRun ? (
         <section className="panel" aria-labelledby="chat-events-heading">
           <div className="panel-header">
-            <h2 id="chat-events-heading" className="panel-title">
-              {t.chatEventsTitle} ({activeRun.run_id})
-            </h2>
+            <div className="panel-title-wrap">
+              <span className="nav-icon-badge" aria-hidden="true">
+                <Terminal size={15} />
+              </span>
+              <h2 id="chat-events-heading" className="panel-title">
+                {t.chatEventsTitle} ({activeRun.run_id})
+              </h2>
+            </div>
             <span className="badge badge-live">{activeRun.status}</span>
           </div>
           {activeRun.answer ? <pre className="plain-pre">{activeRun.answer}</pre> : null}

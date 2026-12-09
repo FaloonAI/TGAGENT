@@ -1,4 +1,23 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  Activity,
+  Bell,
+  Bot,
+  Database,
+  Globe,
+  LogOut,
+  MessageSquare,
+  Moon,
+  OctagonAlert,
+  PanelLeftClose,
+  PanelLeftOpen,
+  RefreshCw,
+  Settings,
+  ShieldCheck,
+  Smartphone,
+  Sun,
+  Users,
+} from "lucide-react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { AdminApiClient, ApiClientError, type AuthCredentials } from "./api/client";
 import { AuthGate } from "./components/AuthGate";
 import { ChatWorkspace } from "./components/ChatWorkspace";
@@ -23,6 +42,7 @@ export function App({
   const [theme, setTheme] = useState<ThemeMode>("dark");
   const [auth, setAuth] = useState<AuthCredentials | null>(initialAuth);
   const [section, setSection] = useState<NavSection>("overview");
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(false);
   const [activeAccount, setActiveAccount] = useState<string>("default");
   const [snapshot, setSnapshot] = useState<DashboardSnapshot | null>(null);
   const [isOnline, setIsOnline] = useState<boolean>(true);
@@ -106,110 +126,78 @@ export function App({
         ? { label: t.stateLive, cls: "badge-live", desc: t.connectionOnlineLabel }
         : { label: t.stateOffline, cls: "badge-warn", desc: t.connectionOnlineLabel };
 
-  const navItems: Array<{ id: NavSection; label: string }> = [
-    { id: "overview", label: t.navOverview },
-    { id: "chat", label: t.navChat },
-    { id: "governance", label: t.navGovernance },
-    { id: "operations", label: t.navOperations },
-    { id: "profiles", label: t.navProfiles },
-    { id: "subscriptions", label: t.navSubscriptions },
-    { id: "memory", label: t.navMemory },
+  const navItems: Array<{ id: NavSection; label: string; icon: ReactNode }> = [
+    { id: "overview", label: t.navOverview, icon: <Activity size={15} aria-hidden="true" /> },
+    { id: "chat", label: t.navChat, icon: <MessageSquare size={15} aria-hidden="true" /> },
+    { id: "governance", label: t.navGovernance, icon: <ShieldCheck size={15} aria-hidden="true" /> },
+    { id: "operations", label: t.navOperations, icon: <Settings size={15} aria-hidden="true" /> },
+    { id: "profiles", label: t.navProfiles, icon: <Users size={15} aria-hidden="true" /> },
+    { id: "subscriptions", label: t.navSubscriptions, icon: <Bell size={15} aria-hidden="true" /> },
+    { id: "memory", label: t.navMemory, icon: <Database size={15} aria-hidden="true" /> },
   ];
 
-  return (
-    <div className="app-shell">
-      <a href="#main-content" className="skip-link">
-        {t.skipToContent}
-      </a>
+  const themeOptions: Array<{ id: ThemeMode; label: string; icon: ReactNode }> = [
+    { id: "amoled", label: t.themeAmoled, icon: <Smartphone size={13} aria-hidden="true" /> },
+    { id: "dark", label: t.themeDark, icon: <Moon size={13} aria-hidden="true" /> },
+    { id: "light", label: t.themeLight, icon: <Sun size={13} aria-hidden="true" /> },
+  ];
 
-      <header className="topbar">
-        <div className="topbar-brand">
-          <div>
-            <h1 className="topbar-title">{t.appTitle}</h1>
-            <div className="topbar-subtitle">{t.appSubtitle}</div>
+  const themeSwitcher = (
+    <div className="theme-segmented" role="group" aria-label={t.themeSwitchLabel}>
+      {themeOptions.map((option) => (
+        <button
+          key={option.id}
+          type="button"
+          className="theme-option"
+          aria-pressed={theme === option.id}
+          onClick={() => setTheme(option.id)}
+        >
+          {option.icon}
+          {option.label}
+        </button>
+      ))}
+    </div>
+  );
+
+  const localeSwitcher = (
+    <button
+      type="button"
+      className="btn"
+      aria-label={t.localeSwitchLabel}
+      onClick={() => setLocale((prev) => (prev === "ru" ? "en" : "ru"))}
+    >
+      <Globe size={14} aria-hidden="true" />
+      {locale === "ru" ? "EN" : "RU"}
+    </button>
+  );
+
+  if (!auth) {
+    return (
+      <div className="auth-shell">
+        <a href="#main-content" className="skip-link">
+          {t.skipToContent}
+        </a>
+
+        <header className="auth-topbar">
+          <div className="sidebar-brand">
+            <div className="brand-mark" aria-hidden="true">
+              <Bot size={18} />
+            </div>
+            <div>
+              <h1 className="topbar-title">{t.appTitle}</h1>
+              <div className="topbar-subtitle">{t.appSubtitle}</div>
+            </div>
           </div>
-          {auth ? (
-            <span
-              className={`badge ${connectionBadge.cls}`}
-              title={connectionBadge.desc}
-              aria-label={connectionBadge.desc}
-            >
-              {connectionBadge.label}
-            </span>
-          ) : null}
+          <div className="topbar-controls">
+            {localeSwitcher}
+            {themeSwitcher}
+          </div>
+        </header>
+
+        <div className="sr-only" role="status" aria-live="polite">
+          {liveAnnouncement}
         </div>
 
-        <div className="topbar-controls">
-          {auth && snapshot && snapshot.accounts.length > 0 ? (
-            <select
-              className="select"
-              aria-label={t.accountActiveLabel}
-              value={activeAccount}
-              onChange={(e) => setActiveAccount(e.target.value)}
-            >
-              {snapshot.accounts.map((acct) => (
-                <option key={acct.account_id} value={acct.account_id}>
-                  {acct.account_id}
-                </option>
-              ))}
-            </select>
-          ) : null}
-          <button
-            type="button"
-            className="btn"
-            aria-label={t.localeSwitchLabel}
-            onClick={() => setLocale((prev) => (prev === "ru" ? "en" : "ru"))}
-          >
-            {locale === "ru" ? "EN" : "RU"}
-          </button>
-
-          <button
-            type="button"
-            className="btn"
-            aria-label={t.themeSwitchLabel}
-            onClick={() => setTheme((prev) => (prev === "dark" ? "light" : "dark"))}
-          >
-            {theme === "dark" ? t.themeLight : t.themeDark}
-          </button>
-
-          {auth ? (
-            <>
-              <button
-                type="button"
-                className="btn"
-                disabled={loading}
-                onClick={() => void refresh(auth, locale)}
-              >
-                {t.refresh}
-              </button>
-              <button
-                type="button"
-                className="btn btn-danger"
-                onClick={() => setConfirmStop(true)}
-              >
-                {t.emergencyStop}
-              </button>
-              <button
-                type="button"
-                className="btn"
-                onClick={() => {
-                  setAuth(null);
-                  setSnapshot(null);
-                  setErrorText(null);
-                }}
-              >
-                {t.signOut}
-              </button>
-            </>
-          ) : null}
-        </div>
-      </header>
-
-      <div className="sr-only" role="status" aria-live="polite">
-        {liveAnnouncement}
-      </div>
-
-      {!auth ? (
         <AuthGate
           t={t}
           errorText={errorText}
@@ -218,23 +206,131 @@ export function App({
             setAuth(creds);
           }}
         />
-      ) : (
-        <div className="workspace">
-          <nav className="sidebar" aria-label={t.navLabel}>
-            {navItems.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                className="nav-item"
-                aria-current={section === item.id ? "page" : undefined}
-                onClick={() => setSection(item.id)}
-              >
-                {item.label}
-              </button>
-            ))}
-          </nav>
+      </div>
+    );
+  }
 
-          <main id="main-content" className="main-content">
+  return (
+    <div className={sidebarCollapsed ? "app-frame is-collapsed" : "app-frame"}>
+      <a href="#main-content" className="skip-link">
+        {t.skipToContent}
+      </a>
+
+      <aside className={sidebarCollapsed ? "sidebar is-collapsed" : "sidebar"}>
+        <div className="sidebar-header">
+          <div className="sidebar-brand">
+            <div className="brand-mark" aria-hidden="true">
+              <Bot size={18} />
+            </div>
+            {!sidebarCollapsed ? (
+              <div style={{ minWidth: 0 }}>
+                <h1 className="topbar-title">{t.appTitle}</h1>
+              </div>
+            ) : null}
+          </div>
+          <button
+            type="button"
+            className="sidebar-toggle"
+            aria-expanded={!sidebarCollapsed}
+            aria-label={sidebarCollapsed ? t.sidebarExpand : t.sidebarCollapse}
+            title={sidebarCollapsed ? t.sidebarExpand : t.sidebarCollapse}
+            onClick={() => setSidebarCollapsed((prev) => !prev)}
+          >
+            {sidebarCollapsed ? (
+              <PanelLeftOpen size={15} aria-hidden="true" />
+            ) : (
+              <PanelLeftClose size={15} aria-hidden="true" />
+            )}
+          </button>
+        </div>
+
+        <nav className="sidebar-nav" aria-label={t.navLabel}>
+          {navItems.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              className="nav-item"
+              aria-current={section === item.id ? "page" : undefined}
+              aria-label={item.label}
+              title={sidebarCollapsed ? item.label : undefined}
+              onClick={() => setSection(item.id)}
+            >
+              <span className="nav-icon-badge">{item.icon}</span>
+              {!sidebarCollapsed ? (
+                <span className="nav-label-text">{item.label}</span>
+              ) : null}
+            </button>
+          ))}
+        </nav>
+      </aside>
+
+      <div className="shell-main">
+        <header className="topbar">
+          <div className="topbar-status-group">
+            <span
+              className={`badge ${connectionBadge.cls}`}
+              title={connectionBadge.desc}
+              aria-label={connectionBadge.desc}
+            >
+              {connectionBadge.label}
+            </span>
+            <span className="topbar-subtitle">{t.appSubtitle}</span>
+          </div>
+
+          <div className="topbar-controls">
+            {snapshot && snapshot.accounts.length > 0 ? (
+              <select
+                className="select"
+                aria-label={t.accountActiveLabel}
+                value={activeAccount}
+                onChange={(e) => setActiveAccount(e.target.value)}
+              >
+                {snapshot.accounts.map((acct) => (
+                  <option key={acct.account_id} value={acct.account_id}>
+                    {acct.account_id}
+                  </option>
+                ))}
+              </select>
+            ) : null}
+            {localeSwitcher}
+            {themeSwitcher}
+            <button
+              type="button"
+              className="btn"
+              disabled={loading}
+              onClick={() => void refresh(auth, locale)}
+            >
+              <RefreshCw size={14} aria-hidden="true" />
+              {t.refresh}
+            </button>
+            <button
+              type="button"
+              className="btn btn-danger"
+              onClick={() => setConfirmStop(true)}
+            >
+              <OctagonAlert size={14} aria-hidden="true" />
+              {t.emergencyStop}
+            </button>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => {
+                setAuth(null);
+                setSnapshot(null);
+                setErrorText(null);
+              }}
+            >
+              <LogOut size={14} aria-hidden="true" />
+              {t.signOut}
+            </button>
+          </div>
+        </header>
+
+        <div className="sr-only" role="status" aria-live="polite">
+          {liveAnnouncement}
+        </div>
+
+        <main id="main-content" className="main-content">
             {!isOnline ? (
               <div className="alert alert-warn" role="alert">
                 {t.connectionOfflineLabel}
@@ -377,8 +473,7 @@ export function App({
               />
             ) : null}
           </main>
-        </div>
-      )}
+      </div>
     </div>
   );
 }

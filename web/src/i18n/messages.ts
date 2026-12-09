@@ -6,7 +6,9 @@ export interface Messages {
   skipToContent: string;
   navLabel: string;
   navOverview: string;
+  navChat: string;
   navGovernance: string;
+  navOperations: string;
   navProfiles: string;
   navSubscriptions: string;
   navMemory: string;
@@ -64,7 +66,44 @@ export interface Messages {
   memoryTitle: string;
   memoryQuarantined: string;
   auditTitle: string;
+  auditFilterPlaceholder: string;
   actionSucceeded: string;
+  chatTitle: string;
+  chatPromptLabel: string;
+  chatPromptPlaceholder: string;
+  chatSend: string;
+  chatSending: string;
+  chatNewConversation: string;
+  chatHistoryTitle: string;
+  chatEventsTitle: string;
+  chatConfirmationRequired: string;
+  jobsTitle: string;
+  jobNameLabel: string;
+  jobPromptLabel: string;
+  jobScheduleLabel: string;
+  jobCreateAction: string;
+  jobEnableAction: string;
+  jobDisableAction: string;
+  jobDeleteAction: string;
+  settingsTitle: string;
+  settingsLocaleLabel: string;
+  settingsModelLabel: string;
+  settingsSaveAction: string;
+  settingsSecretMaskedNotice: string;
+  accountsTitle: string;
+  accountActiveLabel: string;
+  accountPauseAction: string;
+  accountResumeAction: string;
+  subscriptionCreateTitle: string;
+  subscriptionChatIdLabel: string;
+  subscriptionEventTypeLabel: string;
+  subscriptionCreateAction: string;
+  subscriptionPauseAction: string;
+  subscriptionResumeAction: string;
+  profileCreateTitle: string;
+  profileIdLabel: string;
+  profileNameLabel: string;
+  profileCreateAction: string;
 }
 
 export const MESSAGES: Record<AdminLocale, Messages> = {
@@ -74,7 +113,9 @@ export const MESSAGES: Record<AdminLocale, Messages> = {
     skipToContent: "Перейти к основному содержимому",
     navLabel: "Разделы панели управления",
     navOverview: "Обзор и здоровье",
+    navChat: "Чат и запуски",
     navGovernance: "Одобрения и согласия",
+    navOperations: "Задачи и настройки",
     navProfiles: "Профили и бюджеты",
     navSubscriptions: "Подписки и уведомления",
     navMemory: "Память и аудит",
@@ -134,7 +175,44 @@ export const MESSAGES: Record<AdminLocale, Messages> = {
     memoryTitle: "Память агента",
     memoryQuarantined: "Карантин",
     auditTitle: "Журнал аудита",
+    auditFilterPlaceholder: "Фильтр по методу или параметрам...",
     actionSucceeded: "Действие выполнено",
+    chatTitle: "Интерактивный чат и запуски",
+    chatPromptLabel: "Запрос агенту",
+    chatPromptPlaceholder: "Опишите задачу для агента...",
+    chatSend: "Запустить",
+    chatSending: "Выполняется...",
+    chatNewConversation: "Новый диалог",
+    chatHistoryTitle: "История диалога",
+    chatEventsTitle: "События выполнения",
+    chatConfirmationRequired: "Требуется подтверждение действия",
+    jobsTitle: "Задачи планировщика",
+    jobNameLabel: "Имя задачи",
+    jobPromptLabel: "Промпт задачи",
+    jobScheduleLabel: "Расписание (cron или интервал)",
+    jobCreateAction: "Создать задачу",
+    jobEnableAction: "Включить",
+    jobDisableAction: "Отключить",
+    jobDeleteAction: "Удалить",
+    settingsTitle: "Настройки и политика",
+    settingsLocaleLabel: "Язык админ-интерфейса",
+    settingsModelLabel: "Модель LLM",
+    settingsSaveAction: "Сохранить настройки",
+    settingsSecretMaskedNotice: "Секреты защищены в режиме write-only и не отображаются.",
+    accountsTitle: "Аккаунты Telegram",
+    accountActiveLabel: "Аккаунт",
+    accountPauseAction: "Пауза",
+    accountResumeAction: "Возобновить",
+    subscriptionCreateTitle: "Новая подписка",
+    subscriptionChatIdLabel: "ID чата",
+    subscriptionEventTypeLabel: "Тип события",
+    subscriptionCreateAction: "Добавить подписку",
+    subscriptionPauseAction: "Пауза",
+    subscriptionResumeAction: "Возобновить",
+    profileCreateTitle: "Новый профиль персоны",
+    profileIdLabel: "ID профиля",
+    profileNameLabel: "Название",
+    profileCreateAction: "Создать профиль",
   },
   en: {
     appTitle: "TGAGENT Next",
@@ -142,7 +220,9 @@ export const MESSAGES: Record<AdminLocale, Messages> = {
     skipToContent: "Skip to main content",
     navLabel: "Dashboard sections",
     navOverview: "Overview & Health",
+    navChat: "Chat & Runs",
     navGovernance: "Approvals & Consent",
+    navOperations: "Jobs & Settings",
     navProfiles: "Profiles & Budgets",
     navSubscriptions: "Subscriptions & Outbox",
     navMemory: "Memory & Audit",
@@ -202,6 +282,43 @@ export const MESSAGES: Record<AdminLocale, Messages> = {
     memoryTitle: "Agent Memory",
     memoryQuarantined: "Quarantined",
     auditTitle: "Audit Log",
+    auditFilterPlaceholder: "Filter by method or details...",
     actionSucceeded: "Action completed",
+    chatTitle: "Interactive Chat & Runs",
+    chatPromptLabel: "Prompt for agent",
+    chatPromptPlaceholder: "Describe the task for the agent...",
+    chatSend: "Run",
+    chatSending: "Running...",
+    chatNewConversation: "New conversation",
+    chatHistoryTitle: "Conversation History",
+    chatEventsTitle: "Run Events",
+    chatConfirmationRequired: "Action Confirmation Required",
+    jobsTitle: "Scheduler Jobs",
+    jobNameLabel: "Job name",
+    jobPromptLabel: "Job prompt",
+    jobScheduleLabel: "Schedule (cron or interval)",
+    jobCreateAction: "Create Job",
+    jobEnableAction: "Enable",
+    jobDisableAction: "Disable",
+    jobDeleteAction: "Delete",
+    settingsTitle: "Settings & Policy",
+    settingsLocaleLabel: "Admin UI Locale",
+    settingsModelLabel: "LLM Model",
+    settingsSaveAction: "Save Settings",
+    settingsSecretMaskedNotice: "Secrets are write-only and never exposed in responses.",
+    accountsTitle: "Telegram Accounts",
+    accountActiveLabel: "Account",
+    accountPauseAction: "Pause",
+    accountResumeAction: "Resume",
+    subscriptionCreateTitle: "New Subscription",
+    subscriptionChatIdLabel: "Chat ID",
+    subscriptionEventTypeLabel: "Event type",
+    subscriptionCreateAction: "Add Subscription",
+    subscriptionPauseAction: "Pause",
+    subscriptionResumeAction: "Resume",
+    profileCreateTitle: "New Persona Profile",
+    profileIdLabel: "Profile ID",
+    profileNameLabel: "Name",
+    profileCreateAction: "Create Profile",
   },
 };

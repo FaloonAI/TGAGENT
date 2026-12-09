@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { AdminApiClient, ApiClientError, type AuthCredentials } from "./api/client";
 import { AuthGate } from "./components/AuthGate";
+import { ChatWorkspace } from "./components/ChatWorkspace";
 import { DashboardPanels } from "./components/DashboardPanels";
+import { OperationsPanels } from "./components/OperationsPanels";
 import { MESSAGES } from "./i18n/messages";
 import type { AdminLocale, DashboardSnapshot, NavSection, ThemeMode } from "./types/api";
 
@@ -21,6 +23,7 @@ export function App({
   const [theme, setTheme] = useState<ThemeMode>("dark");
   const [auth, setAuth] = useState<AuthCredentials | null>(initialAuth);
   const [section, setSection] = useState<NavSection>("overview");
+  const [activeAccount, setActiveAccount] = useState<string>("default");
   const [snapshot, setSnapshot] = useState<DashboardSnapshot | null>(null);
   const [isOnline, setIsOnline] = useState<boolean>(true);
   const [loading, setLoading] = useState<boolean>(false);
@@ -105,7 +108,9 @@ export function App({
 
   const navItems: Array<{ id: NavSection; label: string }> = [
     { id: "overview", label: t.navOverview },
+    { id: "chat", label: t.navChat },
     { id: "governance", label: t.navGovernance },
+    { id: "operations", label: t.navOperations },
     { id: "profiles", label: t.navProfiles },
     { id: "subscriptions", label: t.navSubscriptions },
     { id: "memory", label: t.navMemory },
@@ -135,6 +140,20 @@ export function App({
         </div>
 
         <div className="topbar-controls">
+          {auth && snapshot && snapshot.accounts.length > 0 ? (
+            <select
+              className="select"
+              aria-label={t.accountActiveLabel}
+              value={activeAccount}
+              onChange={(e) => setActiveAccount(e.target.value)}
+            >
+              {snapshot.accounts.map((acct) => (
+                <option key={acct.account_id} value={acct.account_id}>
+                  {acct.account_id}
+                </option>
+              ))}
+            </select>
+          ) : null}
           <button
             type="button"
             className="btn"
@@ -256,7 +275,65 @@ export function App({
 
             {loading && !snapshot ? <p className="muted">{t.loading}</p> : null}
 
-            {snapshot ? (
+            {snapshot && section === "chat" ? (
+              <ChatWorkspace
+                client={client}
+                auth={auth}
+                locale={locale}
+                t={t}
+                activeAccount={activeAccount}
+                conversations={snapshot.conversations}
+                approvals={snapshot.approvals}
+                busyKey={busyKey}
+                onApprove={(id) =>
+                  void runMutation(`approve:${id}`, () =>
+                    client.resolveApproval(auth, locale, id, "approve")
+                  )
+                }
+                onDeny={(id) =>
+                  void runMutation(`deny:${id}`, () =>
+                    client.resolveApproval(auth, locale, id, "deny")
+                  )
+                }
+                onRefresh={() => refresh(auth, locale)}
+              />
+            ) : snapshot && section === "operations" ? (
+              <OperationsPanels
+                t={t}
+                jobs={snapshot.jobs}
+                accounts={snapshot.accounts}
+                settings={snapshot.settings}
+                activeAccount={activeAccount}
+                busyKey={busyKey}
+                onSelectAccount={setActiveAccount}
+                onPauseAccount={(id) =>
+                  void runMutation(`acct:pause:${id}`, () =>
+                    client.pauseAccount(auth, locale, id)
+                  )
+                }
+                onResumeAccount={(id) =>
+                  void runMutation(`acct:resume:${id}`, () =>
+                    client.resumeAccount(auth, locale, id)
+                  )
+                }
+                onCreateJob={(payload) =>
+                  void runMutation("job:create", () => client.createJob(auth, locale, payload))
+                }
+                onToggleJob={(id, enabled) =>
+                  void runMutation(`job:toggle:${id}`, () =>
+                    client.toggleJob(auth, locale, id, enabled)
+                  )
+                }
+                onDeleteJob={(id) =>
+                  void runMutation(`job:delete:${id}`, () => client.deleteJob(auth, locale, id))
+                }
+                onSaveSettings={(payload) =>
+                  void runMutation("settings:save", () =>
+                    client.updateSettings(auth, locale, payload)
+                  )
+                }
+              />
+            ) : snapshot ? (
               <DashboardPanels
                 section={section}
                 snapshot={snapshot}
@@ -280,6 +357,21 @@ export function App({
                 onReconcileNotification={(id) =>
                   void runMutation(`notif:${id}`, () =>
                     client.reconcileNotification(auth, locale, id, true)
+                  )
+                }
+                onCreateSubscription={(payload) =>
+                  void runMutation("sub:create", () =>
+                    client.createSubscription(auth, locale, payload)
+                  )
+                }
+                onToggleSubscription={(id, paused) =>
+                  void runMutation(`sub:toggle:${id}`, () =>
+                    client.toggleSubscription(auth, locale, id, paused)
+                  )
+                }
+                onCreateProfile={(payload) =>
+                  void runMutation("profile:create", () =>
+                    client.createProfile(auth, locale, payload)
                   )
                 }
               />

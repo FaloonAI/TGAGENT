@@ -693,6 +693,43 @@ class AdminSettings(BaseModel):
         return normalize_admin_locale(None if v is None else str(v))
 
 
+class AdminAPISettings(BaseModel):
+    """Local Admin API and Web UI server settings (ADR-N08, B21)."""
+
+    enabled: bool = False
+    host: str = Field(default="127.0.0.1", min_length=1)
+    port: int = Field(default=8420, ge=0, le=65535)
+    allow_remote: bool = False
+    tls_enabled: bool = False
+    tls_cert_file: Path | None = None
+    tls_key_file: Path | None = None
+    allowed_origins: list[str] = Field(default_factory=list)
+    web_dist_dir: Path | None = None
+    bearer_token: SecretStr | None = None
+    operator_token: SecretStr | None = None
+    viewer_token: SecretStr | None = None
+
+    @model_validator(mode="after")
+    def _validate_network_and_cors(self) -> AdminAPISettings:
+        import ipaddress
+
+        normalized = self.host.strip().lower()
+        is_loopback = normalized == "localhost"
+        if not is_loopback:
+            try:
+                is_loopback = ipaddress.ip_address(normalized).is_loopback
+            except ValueError:
+                is_loopback = False
+        if not is_loopback and not (self.allow_remote and self.tls_enabled):
+            raise ValueError(
+                f"Non-loopback admin_api.host {self.host!r} requires allow_remote=True and tls_enabled=True"
+            )
+        for origin in self.allowed_origins:
+            if origin.strip() == "*":
+                raise ValueError("Wildcard CORS origin '*' is prohibited for Admin API")
+        return self
+
+
 class ModelProfileConfig(BaseModel):
     """Configuration for a named independent model profile (R04, B14)."""
 
@@ -853,6 +890,7 @@ class Settings(BaseSettings):
     memory: MemorySettings = Field(default_factory=MemorySettings)
     persona: PersonaSettings = Field(default_factory=PersonaSettings)
     admin: AdminSettings = Field(default_factory=AdminSettings)
+    admin_api: AdminAPISettings = Field(default_factory=AdminAPISettings)
     profiles: dict[str, ModelProfileConfig] = Field(default_factory=dict)
     default_profile: str | None = Field(default=None)
     accounts: dict[str, AccountProfileConfig] = Field(default_factory=dict)

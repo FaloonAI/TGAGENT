@@ -8,6 +8,15 @@
 # docker/entrypoint.py for why that order is forced on us by platform-attached
 # volumes. Nothing in the application ever runs as root.
 
+# ─────────────────────────────────────────────── web-builder ────────────────
+FROM node:22-slim AS web-builder
+
+WORKDIR /web
+COPY web/package.json web/package-lock.json ./
+RUN npm ci
+COPY web/ ./
+RUN npm run build
+
 # ─────────────────────────────────────────────── builder ────────────────────
 FROM python:3.12-slim AS builder
 
@@ -45,7 +54,11 @@ ENV PATH="/opt/venv/bin:$PATH" \
     TGAGENT_LOGGING__FORMAT=json
 
 COPY --from=builder /opt/venv /opt/venv
+COPY --from=web-builder /web/dist /opt/tgagent/web/dist
 COPY docker/entrypoint.py /opt/entrypoint.py
+
+# Built-in Admin API Web UI static bundle location.
+ENV TGAGENT_ADMIN_API__WEB_DIST_DIR=/opt/tgagent/web/dist
 
 # The container has no Docker socket, so the docker sandbox backend cannot run
 # inside it, and untrusted code execution is disabled by default.

@@ -300,7 +300,11 @@ class Application:
     def telegram_connected(self) -> bool:
         return self._telegram_connected
 
-    def build_runtime(self) -> AgentRuntime:
+    def build_runtime(
+        self,
+        *,
+        confirmations: ConfirmationProvider | None = None,
+    ) -> AgentRuntime:
         """Construct an :class:`AgentRuntime` bound to the live subsystems."""
         return AgentRuntime(
             self.provider,
@@ -317,7 +321,7 @@ class Application:
                 watches=self.storage.watches,
                 conversations=self.storage.conversations,
                 permissions=self.permissions,
-                confirmations=self.confirmations,
+                confirmations=confirmations or self.confirmations,
                 scheduler_running=lambda: self.scheduler is not None and self.scheduler.running,
                 account=self.account,
             ),

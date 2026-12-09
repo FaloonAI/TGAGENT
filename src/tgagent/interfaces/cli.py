@@ -593,9 +593,153 @@ def listen(
     _run(main())
 
 
+def _resolve_web_dist_dir(settings: Settings) -> Path | None:
+    """Resolve the built Web UI dist directory if present."""
+    if settings.admin_api.web_dist_dir is not None:
+        return settings.admin_api.web_dist_dir
+    candidates = [
+        Path(__file__).resolve().parents[3] / "web" / "dist",
+        Path("/opt/tgagent/web/dist"),
+    ]
+    for candidate in candidates:
+        if candidate.is_dir():
+            return candidate
+    return None
+
+
+def _build_admin_api_server(
+    application: Application,
+    settings: Settings,
+    *,
+    stop_event: asyncio.Event,
+    host: str | None = None,
+    port: int | None = None,
+) -> tuple[Any, Any]:
+    """Build the AdminAPIServer and AdminRunManager for ``tgagent serve``."""
+    import secrets
+
+    from tgagent.interfaces.admin_api import (
+        AdminAPIConfig,
+        AdminAPIContext,
+        AdminAPIServer,
+        AdminApprovalStore,
+        AdminCredential,
+    )
+    from tgagent.interfaces.admin_runs import AdminRunManager
+
+    cfg_host = host or settings.admin_api.host
+    cfg_port = settings.admin_api.port if port is None else port
+    config = AdminAPIConfig(
+        host=cfg_host,
+        port=cfg_port,
+        allowed_origins=tuple(settings.admin_api.allowed_origins),
+        allow_remote=settings.admin_api.allow_remote,
+        tls_enabled=settings.admin_api.tls_enabled,
+        tls_cert_file=settings.admin_api.tls_cert_file,
+        tls_key_file=settings.admin_api.tls_key_file,
+        web_dist_dir=_resolve_web_dist_dir(settings),
+        default_locale=settings.admin.locale,
+    )
+    credentials: list[AdminCredential] = []
+    if settings.admin_api.bearer_token is not None:
+        tok = settings.admin_api.bearer_token.get_secret_value().strip()
+        if tok:
+            credentials.append(
+                AdminCredential(
+                    token=tok,
+                    actor_id="owner",
+                    role="owner",
+                    locale=settings.admin.locale,
+                )
+            )
+    if settings.admin_api.operator_token is not None:
+        tok = settings.admin_api.operator_token.get_secret_value().strip()
+        if tok:
+            credentials.append(
+                AdminCredential(
+                    token=tok,
+                    actor_id="operator",
+                    role="operator",
+                    locale=settings.admin.locale,
+                )
+            )
+    if settings.admin_api.viewer_token is not None:
+        tok = settings.admin_api.viewer_token.get_secret_value().strip()
+        if tok:
+            credentials.append(
+                AdminCredential(
+                    token=tok,
+                    actor_id="viewer",
+                    role="viewer",
+                    locale=settings.admin.locale,
+                )
+            )
+    if not credentials:
+        ephemeral = secrets.token_urlsafe(24)
+        credentials.append(
+            AdminCredential(
+                token=ephemeral,
+                actor_id="owner",
+                role="owner",
+                locale=settings.admin.locale,
+            )
+        )
+
+    approvals = AdminApprovalStore()
+    run_manager = AdminRunManager(
+        runtime_factory=lambda provider, _acct: application.build_runtime(confirmations=provider),
+        approvals=approvals,
+    )
+
+    async def _stop_callback(_actor_id: str) -> dict[str, Any]:
+        stop_event.set()
+        return {"halted": True}
+
+    context = AdminAPIContext(
+        storage=application.storage,
+        settings=settings,
+        admin=_build_admin(application, settings),
+        permissions=application.permissions,
+        approvals=approvals,
+        run_manager=run_manager,
+        status_provider=lambda: {
+            "mode": "live" if application.telegram_connected else "offline",
+            "connected": application.telegram_connected,
+            "components": [
+                {
+                    "name": "telegram",
+                    "status": "ok" if application.telegram_connected else "offline",
+                },
+                {
+                    "name": "scheduler",
+                    "status": "ok"
+                    if application.scheduler is not None and application.scheduler.running
+                    else "offline",
+                },
+            ],
+        },
+        stop_callback=_stop_callback,
+        runtime_locale=settings.admin.locale,
+    )
+    server = AdminAPIServer(config, context, credentials=credentials)
+    return server, run_manager
+
+
 @app.command()
 def serve(
     verbose: Annotated[bool, typer.Option("--verbose", "-v")] = False,
+    admin_api: Annotated[
+        bool | None,
+        typer.Option("--admin-api/--no-admin-api", help="Run the Admin API and Web UI server."),
+    ] = None,
+    admin_host: Annotated[
+        str | None,
+        typer.Option("--admin-host", help="Bind host for the Admin API (default 127.0.0.1)."),
+    ] = None,
+    admin_port: Annotated[
+        int | None,
+        typer.Option("--admin-port", help="Bind port for the Admin API (default 8420)."),
+    ] = None,
 ) -> None:
     """Run the scheduler in the foreground until interrupted.
 
@@ -630,17 +774,36 @@ def serve(
         ready_path = _readiness_path(settings)
         stop = asyncio.Event()
         _install_stop_signals(asyncio.get_running_loop(), stop)
+        enable_admin_api = settings.admin_api.enabled if admin_api is None else admin_api
+        admin_server: Any = None
+        run_manager: Any = None
+        if enable_admin_api:
+            admin_server, run_manager = _build_admin_api_server(
+                application,
+                settings,
+                stop_event=stop,
+                host=admin_host,
+                port=admin_port,
+            )
         failed = False
         try:
             await application.start(connect_telegram=True, start_scheduler=True)
             if bridge is not None:
                 await bridge.start()
+            if admin_server is not None:
+                await admin_server.start()
             _write_readiness(ready_path)
             enabled = await application.storage.tasks.list_all(enabled_only=True)
             console.print(
                 f"[green]Scheduler running[/green] with {len(enabled)} enabled task(s). "
                 f"Press Ctrl-C to stop."
             )
+            if admin_server is not None:
+                scheme = "https" if admin_server.config.tls_enabled else "http"
+                console.print(
+                    f"[green]Admin API listening[/green] at "
+                    f"[bold]{scheme}://{admin_server.config.host}:{admin_server.bound_port}[/bold]"
+                )
             if bridge is not None:
                 console.print(
                     f"[green]Telegram control listening[/green] for "
@@ -667,6 +830,10 @@ def serve(
         finally:
             _remove_readiness(ready_path)
             console.print("[dim]Shutting down…[/dim]")
+            if run_manager is not None:
+                await run_manager.shutdown()
+            if admin_server is not None:
+                await admin_server.stop()
             if bridge is not None:
                 await bridge.stop()
             await application.stop()

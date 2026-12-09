@@ -1,5 +1,6 @@
+import { useState, type FormEvent } from "react";
 import type { Messages } from "../i18n/messages";
-import type { DashboardSnapshot, NavSection } from "../types/api";
+import type { AdminLocale, DashboardSnapshot, NavSection } from "../types/api";
 
 interface DashboardPanelsProps {
   section: NavSection;
@@ -10,6 +11,9 @@ interface DashboardPanelsProps {
   onDeny: (approvalId: string) => void;
   onRevokeConsent: (consentId: string) => void;
   onReconcileNotification: (notificationId: string) => void;
+  onCreateSubscription?: (payload: { chat_id: number; event_type: string }) => void;
+  onToggleSubscription?: (subId: string, paused: boolean) => void;
+  onCreateProfile?: (payload: { persona_id: string; name: string; locale: AdminLocale }) => void;
 }
 
 export function DashboardPanels({
@@ -21,7 +25,31 @@ export function DashboardPanels({
   onDeny,
   onRevokeConsent,
   onReconcileNotification,
+  onCreateSubscription,
+  onToggleSubscription,
+  onCreateProfile,
 }: DashboardPanelsProps) {
+  const [subChatId, setSubChatId] = useState("");
+  const [subEventType, setSubEventType] = useState("new_message");
+  const [profileId, setProfileId] = useState("");
+  const [profileName, setProfileName] = useState("");
+  const [auditFilter, setAuditFilter] = useState("");
+
+  const handleCreateSub = (event: FormEvent) => {
+    event.preventDefault();
+    const parsedChat = Number(subChatId.trim());
+    if (!Number.isFinite(parsedChat) || !subEventType.trim() || !onCreateSubscription) return;
+    onCreateSubscription({ chat_id: parsedChat, event_type: subEventType.trim() });
+    setSubChatId("");
+  };
+
+  const handleCreateProfile = (event: FormEvent) => {
+    event.preventDefault();
+    if (!profileId.trim() || !profileName.trim() || !onCreateProfile) return;
+    onCreateProfile({ persona_id: profileId.trim(), name: profileName.trim(), locale: "ru" });
+    setProfileId("");
+    setProfileName("");
+  };
   const pendingApprovals = snapshot.approvals.filter((a) => a.status === "pending").length;
   const activeConsents = snapshot.consents.filter((c) => c.active).length;
   const tokensUsed = snapshot.budgets.totals?.tokens_used ?? 0;
@@ -228,6 +256,39 @@ export function DashboardPanels({
               {t.profilesTitle}
             </h2>
           </div>
+          {onCreateProfile ? (
+            <form onSubmit={handleCreateProfile} className="list-stack" style={{ marginBottom: 12 }}>
+              <div className="field">
+                <label htmlFor="profile-id-input">{t.profileIdLabel}</label>
+                <input
+                  id="profile-id-input"
+                  className="input"
+                  value={profileId}
+                  onChange={(e) => setProfileId(e.target.value)}
+                  required
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="profile-name-input">{t.profileNameLabel}</label>
+                <input
+                  id="profile-name-input"
+                  className="input"
+                  value={profileName}
+                  onChange={(e) => setProfileName(e.target.value)}
+                  required
+                />
+              </div>
+              <div>
+                <button
+                  type="submit"
+                  className="btn btn-primary"
+                  disabled={busyKey === "profile:create"}
+                >
+                  {t.profileCreateAction}
+                </button>
+              </div>
+            </form>
+          ) : null}
           {snapshot.profiles.length === 0 ? (
             <p className="muted">{t.emptyItems}</p>
           ) : (
@@ -259,6 +320,39 @@ export function DashboardPanels({
               {t.subscriptionsTitle}
             </h2>
           </div>
+          {onCreateSubscription ? (
+            <form onSubmit={handleCreateSub} className="list-stack" style={{ marginBottom: 12 }}>
+              <div className="field">
+                <label htmlFor="sub-chat-input">{t.subscriptionChatIdLabel}</label>
+                <input
+                  id="sub-chat-input"
+                  className="input"
+                  value={subChatId}
+                  onChange={(e) => setSubChatId(e.target.value)}
+                  required
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="sub-event-input">{t.subscriptionEventTypeLabel}</label>
+                <input
+                  id="sub-event-input"
+                  className="input"
+                  value={subEventType}
+                  onChange={(e) => setSubEventType(e.target.value)}
+                  required
+                />
+              </div>
+              <div>
+                <button
+                  type="submit"
+                  className="btn btn-primary"
+                  disabled={busyKey === "sub:create"}
+                >
+                  {t.subscriptionCreateAction}
+                </button>
+              </div>
+            </form>
+          ) : null}
           {snapshot.subscriptions.length === 0 ? (
             <p className="muted">{t.emptyItems}</p>
           ) : (
@@ -271,9 +365,25 @@ export function DashboardPanels({
                       {sub.scope_key} • chat:{sub.chat_id} • {sub.event_type}
                     </div>
                   </div>
-                  <span className={`badge ${sub.enabled && !sub.paused ? "badge-live" : "badge-warn"}`}>
-                    {sub.enabled && !sub.paused ? t.subscriptionEnabled : t.subscriptionPaused}
-                  </span>
+                  <div className="row-actions">
+                    <span
+                      className={`badge ${sub.enabled && !sub.paused ? "badge-live" : "badge-warn"}`}
+                    >
+                      {sub.enabled && !sub.paused
+                        ? t.subscriptionEnabled
+                        : t.subscriptionPaused}
+                    </span>
+                    {onToggleSubscription ? (
+                      <button
+                        type="button"
+                        className="btn"
+                        disabled={busyKey === `sub:toggle:${sub.id}`}
+                        onClick={() => onToggleSubscription(sub.id, !sub.paused)}
+                      >
+                        {sub.paused ? t.subscriptionResumeAction : t.subscriptionPauseAction}
+                      </button>
+                    ) : null}
+                  </div>
                 </div>
               ))}
             </div>
@@ -356,12 +466,30 @@ export function DashboardPanels({
           <h2 id="audit-heading" className="panel-title">
             {t.auditTitle}
           </h2>
+          <input
+            aria-label={t.auditFilterPlaceholder}
+            className="input"
+            style={{ maxWidth: 260 }}
+            placeholder={t.auditFilterPlaceholder}
+            value={auditFilter}
+            onChange={(e) => setAuditFilter(e.target.value)}
+          />
         </div>
         {snapshot.audit.length === 0 ? (
           <p className="muted">{t.emptyItems}</p>
         ) : (
           <div className="list-stack">
-            {snapshot.audit.map((a) => (
+            {snapshot.audit
+              .filter((a) => {
+                const q = auditFilter.trim().toLowerCase();
+                if (!q) return true;
+                return (
+                  a.method.toLowerCase().includes(q) ||
+                  a.argument_preview.toLowerCase().includes(q) ||
+                  a.origin.toLowerCase().includes(q)
+                );
+              })
+              .map((a) => (
               <div key={String(a.id)} className="list-row">
                 <div className="row-main">
                   <div className="mono">{a.method}</div>

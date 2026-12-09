@@ -341,4 +341,206 @@ describe("B16 Web UI", () => {
     expect(MESSAGES.ru.emergencyStop).toMatch(/[А-Яа-яЁё]/);
     expect(MESSAGES.ru.approveAction).toMatch(/[А-Яа-яЁё]/);
   });
+
+  it("supports interactive chat run with confirm approval, job CRUD, account pause/resume, and settings", async () => {
+    const user = userEvent.setup();
+    let runStatus: "waiting_approval" | "completed" = "waiting_approval";
+    const approvals = [
+      {
+        approval_id: "apr-run-1",
+        method: "telegram.send_message",
+        target: "chat-1",
+        summary: "Отправить сообщение",
+        status: "pending" as "pending" | "approved" | "denied",
+        decided_by: null as string | null,
+        decided_at: null,
+        reason: "",
+      },
+    ];
+    const jobs: Array<{
+      id: string;
+      name: string;
+      prompt: string;
+      schedule_kind: string;
+      schedule_expr: string;
+      enabled: boolean;
+      status: string;
+    }> = [];
+    const accounts = [{ account_id: "default", state: "connected", paused: false }];
+    let savedLocale = "ru";
+
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+      const body = init?.body ? JSON.parse(String(init.body)) : {};
+
+      if (url.endsWith("/api/v1/health")) {
+        return Response.json({ ok: true, message: "OK", version: "v1" });
+      }
+      if (url.endsWith("/api/v1/status")) {
+        return Response.json({
+          ok: true,
+          message: "OK",
+          actor: { actor_id: "owner-1", role: "owner", locale: savedLocale },
+          status: { mode: "live", connected: true, halted: false, components: [] },
+        });
+      }
+      if (url.endsWith("/api/v1/approvals")) {
+        return Response.json({ items: approvals });
+      }
+      if (url.endsWith("/api/v1/approvals/apr-run-1/approve") && method === "POST") {
+        approvals[0].status = "approved";
+        approvals[0].decided_by = "owner-1";
+        runStatus = "completed";
+        return Response.json({ ok: true, message: "Одобрено" });
+      }
+      if (url.endsWith("/api/v1/consent")) return Response.json({ items: [] });
+      if (url.endsWith("/api/v1/budgets")) {
+        return Response.json({
+          provider: "openai",
+          model: "gpt-4o-mini",
+          profiles: [],
+          totals: { requests: 0, tokens_used: 0, tokens_limit: 1000 },
+        });
+      }
+      if (url.endsWith("/api/v1/profiles")) return Response.json({ items: [] });
+      if (url.endsWith("/api/v1/subscriptions")) return Response.json({ items: [] });
+      if (url.endsWith("/api/v1/notifications")) return Response.json({ items: [] });
+      if (url.endsWith("/api/v1/memory")) return Response.json({ items: [] });
+      if (url.endsWith("/api/v1/audit")) return Response.json({ items: [] });
+      if (url.endsWith("/api/v1/accounts")) return Response.json({ items: accounts });
+      if (url.endsWith("/api/v1/accounts/default/pause") && method === "POST") {
+        accounts[0].paused = true;
+        accounts[0].state = "paused";
+        return Response.json({ ok: true, message: "Аккаунт приостановлен" });
+      }
+      if (url.endsWith("/api/v1/accounts/default/resume") && method === "POST") {
+        accounts[0].paused = false;
+        accounts[0].state = "connected";
+        return Response.json({ ok: true, message: "Аккаунт возобновлён" });
+      }
+      if (url.endsWith("/api/v1/jobs") && method === "GET") return Response.json({ items: jobs });
+      if (url.endsWith("/api/v1/jobs") && method === "POST") {
+        jobs.push({
+          id: "job-1",
+          name: body.name,
+          prompt: body.prompt,
+          schedule_kind: body.schedule_kind,
+          schedule_expr: body.schedule_expr,
+          enabled: true,
+          status: "scheduled",
+        });
+        return Response.json({ ok: true, message: "Задача создана" }, { status: 201 });
+      }
+      if (url.endsWith("/api/v1/jobs/job-1") && method === "DELETE") {
+        jobs.splice(0, jobs.length);
+        return Response.json({ ok: true, message: "Удалено" });
+      }
+      if (url.endsWith("/api/v1/settings") && method === "GET") {
+        return Response.json({ settings: { admin: { locale: savedLocale }, llm: { model: "gpt-4o" } } });
+      }
+      if (url.endsWith("/api/v1/settings") && method === "PATCH") {
+        savedLocale = body.admin?.locale ?? savedLocale;
+        return Response.json({ ok: true, message: "Сохранено" });
+      }
+      if (url.endsWith("/api/v1/conversations")) {
+        return Response.json({
+          items: [{ id: "conv-1", title: "Web chat", account_id: "default", updated_at: "2026-12-09T00:00:00Z" }],
+        });
+      }
+      if (url.endsWith("/api/v1/conversations/conv-1/messages")) {
+        return Response.json({
+          conversation_id: "conv-1",
+          items: [
+            { id: "m1", role: "user", content: "Привет", created_at: "2026-12-09T00:00:00Z" },
+            { id: "m2", role: "assistant", content: "Готово <img src=x onerror=alert(1)>", created_at: "2026-12-09T00:00:01Z" },
+          ],
+        });
+      }
+      if (url.endsWith("/api/v1/runs") && method === "GET") return Response.json({ items: [] });
+      if (url.endsWith("/api/v1/runs") && method === "POST") {
+        return Response.json(
+          {
+            ok: true,
+            message: "Запуск поставлен в очередь",
+            run: {
+              run_id: "run-1",
+              prompt: body.prompt,
+              actor_id: "owner-1",
+              locale: "ru",
+              conversation_id: "conv-1",
+              account_id: "default",
+              status: runStatus,
+              answer: "",
+              error: "",
+              stopped_because: null,
+              created_at: "2026-12-09T00:00:00Z",
+              finished_at: null,
+              pending_approval_ids: ["apr-run-1"],
+              events: [],
+            },
+          },
+          { status: 202 }
+        );
+      }
+      if (url.endsWith("/api/v1/runs/run-1")) {
+        return Response.json({
+          run: {
+            run_id: "run-1",
+            prompt: "Привет",
+            actor_id: "owner-1",
+            locale: "ru",
+            conversation_id: "conv-1",
+            account_id: "default",
+            status: runStatus,
+            answer: runStatus === "completed" ? "Готово <img src=x onerror=alert(1)>" : "",
+            error: "",
+            stopped_because: null,
+            created_at: "2026-12-09T00:00:00Z",
+            finished_at: runStatus === "completed" ? "2026-12-09T00:00:01Z" : null,
+            pending_approval_ids: runStatus === "waiting_approval" ? ["apr-run-1"] : [],
+            events: [{ kind: "step_started", timestamp: "2026-12-09T00:00:00Z", text: "step 1", data: {} }],
+          },
+        });
+      }
+      return Response.json({ error: { code: "not_found", message: "Not found" } }, { status: 404 });
+    };
+
+    const client = new AdminApiClient("http://127.0.0.1:8420", mockFetch);
+    const { container } = render(
+      <App client={client} initialAuth={{ mode: "bearer", bearerToken: "test-owner-secret" }} />
+    );
+
+    await waitFor(() => expect(screen.getByText("В сети (Live)")).toBeInTheDocument());
+
+    // Interactive chat run -> confirm -> approve -> history persistence (no HTML injection).
+    await user.click(screen.getByRole("button", { name: "Чат и запуски" }));
+    await user.type(screen.getByLabelText("Запрос агенту"), "Привет");
+    await user.click(screen.getByRole("button", { name: "Запустить" }));
+
+    await waitFor(() => expect(screen.getByText("Требуется подтверждение действия")).toBeInTheDocument());
+    await user.click(screen.getByRole("button", { name: "Одобрить" }));
+
+    await waitFor(() => {
+      expect(screen.getAllByText(/Готово <img src=x onerror=alert\(1\)>/).length).toBeGreaterThan(0);
+    });
+    expect(container.querySelector("img")).toBeNull();
+
+    // Jobs CRUD + Account pause/resume + Settings update.
+    await user.click(screen.getByRole("button", { name: "Задачи и настройки" }));
+    await user.type(screen.getByLabelText("Имя задачи"), "digest");
+    await user.type(screen.getByLabelText("Промпт задачи"), "Summarize");
+    await user.click(screen.getByRole("button", { name: "Создать задачу" }));
+    await waitFor(() => expect(screen.getByText("digest")).toBeInTheDocument());
+
+    await user.click(screen.getByRole("button", { name: "Удалить" }));
+    await waitFor(() => expect(screen.queryByText("digest")).toBeNull());
+
+    await user.click(screen.getByRole("button", { name: "Пауза" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Возобновить" })).toBeInTheDocument());
+
+    await user.click(screen.getByRole("button", { name: "Сохранить настройки" }));
+    expect(window.localStorage?.length ?? 0).toBe(0);
+    expect(window.sessionStorage?.length ?? 0).toBe(0);
+  });
 });

@@ -788,8 +788,10 @@ describe("B16 Web UI", () => {
     );
 
     await waitFor(() => expect(screen.getByText("В сети (Live)")).toBeInTheDocument());
+    expect(screen.getByText("Владелец")).toBeInTheDocument();
 
-    // UI accent and density customization
+    // UI accent and density customization via Appearance popover
+    await user.click(screen.getByRole("button", { name: "Оформление" }));
     await user.click(screen.getByRole("button", { name: "Акцент: indigo" }));
     expect(document.documentElement.getAttribute("data-accent")).toBe("indigo");
     await user.click(screen.getByRole("button", { name: "Плотность" }));

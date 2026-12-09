@@ -8,6 +8,7 @@ import {
   MessageSquare,
   Moon,
   OctagonAlert,
+  Palette,
   PanelLeftClose,
   PanelLeftOpen,
   RefreshCw,
@@ -75,6 +76,7 @@ export function App({
   const [auth, setAuth] = useState<AuthCredentials | null>(initialAuth);
   const [section, setSection] = useState<NavSection>("overview");
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(false);
+  const [appearanceOpen, setAppearanceOpen] = useState<boolean>(false);
   const [activeAccount, setActiveAccount] = useState<string>("default");
   const [snapshot, setSnapshot] = useState<DashboardSnapshot | null>(null);
   const [isOnline, setIsOnline] = useState<boolean>(true);
@@ -231,35 +233,6 @@ export function App({
           <div className="topbar-controls">
             {localeSwitcher}
             {themeSwitcher}
-            <div className="accent-dots" role="group" aria-label={t.accentLabel}>
-              {(["teal", "indigo", "emerald", "amber"] as const).map((preset) => (
-                <button
-                  key={preset}
-                  type="button"
-                  className={`accent-dot is-${preset} ${accent === preset ? "is-active" : ""}`}
-                  aria-label={`${t.accentLabel}: ${preset}`}
-                  aria-pressed={accent === preset}
-                  onClick={() => {
-                    setAccent(preset);
-                    saveUiPref("tgagent.ui.accent", preset);
-                  }}
-                />
-              ))}
-            </div>
-            <button
-              type="button"
-              className="btn btn-sm"
-              aria-label={t.densityLabel}
-              onClick={() =>
-                setDensity((d) => {
-                  const next = d === "comfortable" ? "compact" : "comfortable";
-                  saveUiPref("tgagent.ui.density", next);
-                  return next;
-                })
-              }
-            >
-              {density === "compact" ? t.densityCompact : t.densityComfortable}
-            </button>
           </div>
         </header>
 
@@ -362,36 +335,61 @@ export function App({
               </select>
             ) : null}
             {localeSwitcher}
-            {themeSwitcher}
-            <div className="accent-dots" role="group" aria-label={t.accentLabel}>
-              {(["teal", "indigo", "emerald", "amber"] as const).map((preset) => (
-                <button
-                  key={preset}
-                  type="button"
-                  className={`accent-dot is-${preset} ${accent === preset ? "is-active" : ""}`}
-                  aria-label={`${t.accentLabel}: ${preset}`}
-                  aria-pressed={accent === preset}
-                  onClick={() => {
-                    setAccent(preset);
-                    saveUiPref("tgagent.ui.accent", preset);
-                  }}
-                />
-              ))}
+            <div className="appearance-wrap">
+              <button
+                type="button"
+                className="btn"
+                aria-expanded={appearanceOpen}
+                aria-label={t.appearanceLabel}
+                onClick={() => setAppearanceOpen((prev) => !prev)}
+              >
+                <Palette size={14} aria-hidden="true" />
+                {t.appearanceLabel}
+              </button>
+              {appearanceOpen ? (
+                <div className="appearance-popover" role="dialog" aria-label={t.appearanceLabel}>
+                  <div className="appearance-row">
+                    <span className="appearance-label">{t.themeSwitchLabel}</span>
+                    {themeSwitcher}
+                  </div>
+                  <div className="appearance-row">
+                    <span className="appearance-label">{t.accentLabel}</span>
+                    <div className="accent-dots" role="group" aria-label={t.accentLabel}>
+                      {(["teal", "indigo", "emerald", "amber"] as const).map((preset) => (
+                        <button
+                          key={preset}
+                          type="button"
+                          className={`accent-dot is-${preset} ${accent === preset ? "is-active" : ""}`}
+                          aria-label={`${t.accentLabel}: ${preset}`}
+                          aria-pressed={accent === preset}
+                          onClick={() => {
+                            setAccent(preset);
+                            saveUiPref("tgagent.ui.accent", preset);
+                          }}
+                        />
+                      ))}
+                    </div>
+                  </div>
+                  <div className="appearance-row">
+                    <span className="appearance-label">{t.densityLabel}</span>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      aria-label={t.densityLabel}
+                      onClick={() =>
+                        setDensity((d) => {
+                          const next = d === "comfortable" ? "compact" : "comfortable";
+                          saveUiPref("tgagent.ui.density", next);
+                          return next;
+                        })
+                      }
+                    >
+                      {density === "compact" ? t.densityCompact : t.densityComfortable}
+                    </button>
+                  </div>
+                </div>
+              ) : null}
             </div>
-            <button
-              type="button"
-              className="btn btn-sm"
-              aria-label={t.densityLabel}
-              onClick={() =>
-                setDensity((d) => {
-                  const next = d === "comfortable" ? "compact" : "comfortable";
-                  saveUiPref("tgagent.ui.density", next);
-                  return next;
-                })
-              }
-            >
-              {density === "compact" ? t.densityCompact : t.densityComfortable}
-            </button>
             <button
               type="button"
               className="btn"

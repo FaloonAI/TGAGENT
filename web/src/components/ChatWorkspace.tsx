@@ -33,6 +33,20 @@ function extractMessageText(rawContent: unknown): string {
   return JSON.stringify(rawContent);
 }
 
+function formatConversationTitle(rawTitle: string | undefined, id: string, t: Messages): string {
+  const title = (rawTitle ?? "").trim();
+  if (!title) return id;
+  if (title.startsWith("This request came from a Telegram chat")) {
+    const match = /chat:\s*([^·\n]+)/i.exec(title);
+    const chatName = match?.[1]?.trim() ?? "";
+    if (!chatName || chatName.toLowerCase() === "untitled") {
+      return `${t.chatTelegramPrefix} · ${t.chatPrivateUntitled}`;
+    }
+    return `${t.chatTelegramPrefix} · ${chatName}`;
+  }
+  return title;
+}
+
 export function ChatWorkspace({
   client,
   auth,
@@ -283,7 +297,7 @@ export function ChatWorkspace({
               className={`chat-thread-btn ${selectedConvId === conv.id ? "is-active" : ""}`}
               onClick={() => setSelectedConvId(conv.id)}
             >
-              <strong>{conv.title || conv.id}</strong>
+              <strong>{formatConversationTitle(conv.title, conv.id, t)}</strong>
               <span className="muted mono">{conv.account_id}</span>
             </button>
           ))}

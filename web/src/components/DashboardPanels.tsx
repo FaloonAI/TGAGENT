@@ -1,4 +1,4 @@
-import { Activity, Coins, ShieldCheck, UserCheck } from "lucide-react";
+import { Activity, Clock, Coins, MessageCircle, Server, ShieldCheck, UserCheck } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import type { Messages } from "../i18n/messages";
 import type { AdminLocale, DashboardSnapshot, NavSection } from "../types/api";
@@ -105,6 +105,15 @@ export function DashboardPanels({
   const tokensLimit = snapshot.budgets.totals?.tokens_limit ?? 0;
   const pct = tokensLimit > 0 ? Math.min(100, Math.round((tokensUsed / tokensLimit) * 100)) : 0;
 
+  const roleLabel =
+    snapshot.status.actor.role === "owner"
+      ? t.roleOwner
+      : snapshot.status.actor.role === "operator"
+        ? t.roleOperator
+        : snapshot.status.actor.role === "viewer"
+          ? t.roleViewer
+          : snapshot.status.actor.role;
+
   if (section === "overview") {
     const components = snapshot.status.status?.components ?? [];
     return (
@@ -146,7 +155,7 @@ export function DashboardPanels({
                 <Activity size={14} />
               </span>
             </div>
-            <div className="metric-value mono">{snapshot.status.actor.role}</div>
+            <div className="metric-value">{roleLabel}</div>
           </div>
         </div>
 
@@ -164,26 +173,53 @@ export function DashboardPanels({
           {components.length === 0 ? (
             <p className="muted">{snapshot.status.message}</p>
           ) : (
-            <div className="list-stack">
-              {components.map((comp) => (
-                <div key={comp.name} className="list-row">
-                  <div className="row-main">
-                    <strong>{comp.name}</strong>
-                    {comp.detail ? <div className="muted">{comp.detail}</div> : null}
+            <div className="subsystems-grid">
+              {components.map((comp) => {
+                const isLive = comp.status === "ok";
+                const compTitle =
+                  comp.name === "telegram"
+                    ? t.subsystemTelegram
+                    : comp.name === "scheduler"
+                      ? t.subsystemScheduler
+                      : comp.name;
+                const CompIcon =
+                  comp.name === "telegram"
+                    ? MessageCircle
+                    : comp.name === "scheduler"
+                      ? Clock
+                      : Server;
+                return (
+                  <div key={comp.name} className="subsystem-card">
+                    <div className="subsystem-left">
+                      <span className="subsystem-icon" aria-hidden="true">
+                        <CompIcon size={17} />
+                      </span>
+                      <div className="row-main">
+                        <strong>{compTitle}</strong>
+                        <div className="muted mono">
+                          <span>{comp.name}</span>
+                          {comp.detail ? <span> · {comp.detail}</span> : null}
+                        </div>
+                      </div>
+                    </div>
+                    <span
+                      className={`badge ${
+                        isLive
+                          ? "badge-live"
+                          : comp.status === "degraded"
+                            ? "badge-warn"
+                            : "badge-danger"
+                      }`}
+                    >
+                      <span
+                        className={`status-dot ${isLive ? "is-live" : "is-offline"}`}
+                        aria-hidden="true"
+                      />
+                      {isLive ? t.subsystemLive : t.subsystemOffline}
+                    </span>
                   </div>
-                  <span
-                    className={`badge ${
-                      comp.status === "ok"
-                        ? "badge-live"
-                        : comp.status === "degraded"
-                          ? "badge-warn"
-                          : "badge-danger"
-                    }`}
-                  >
-                    {comp.status}
-                  </span>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </section>
@@ -387,17 +423,31 @@ export function DashboardPanels({
               {t.budgetsTitle}
             </h2>
           </div>
-          <div className="muted">
-            {t.budgetsProvider}: <span className="mono">{snapshot.budgets.provider || "—"}</span> •{" "}
-            {t.budgetsModel}: <span className="mono">{snapshot.budgets.model || "—"}</span> •{" "}
-            {t.budgetsRequests}: <span className="mono">{snapshot.budgets.totals?.requests ?? 0}</span>
+          <div className="budget-kpi-grid">
+            <div className="budget-kpi-item">
+              <span className="appearance-label">{t.budgetsProvider}</span>
+              <strong className="mono">{snapshot.budgets.provider || "—"}</strong>
+            </div>
+            <div className="budget-kpi-item">
+              <span className="appearance-label">{t.budgetsModel}</span>
+              <strong className="mono">{snapshot.budgets.model || "—"}</strong>
+            </div>
+            <div className="budget-kpi-item">
+              <span className="appearance-label">{t.budgetsRequests}</span>
+              <strong className="mono">{snapshot.budgets.totals?.requests ?? 0}</strong>
+            </div>
+            <div className="budget-kpi-item">
+              <span className="appearance-label">{t.budgetsTokens}</span>
+              <strong className="mono">
+                {tokensLimit > 0 ? `${tokensUsed} / ${tokensLimit} (${pct}%)` : `${tokensUsed} · ${t.budgetUnlimited}`}
+              </strong>
+            </div>
           </div>
-          <div className="progress-track" aria-label={t.budgetsTokens}>
-            <div className="progress-fill" style={{ width: `${pct}%` }} />
-          </div>
-          <div className="muted mono" style={{ marginTop: 6 }}>
-            {tokensUsed} / {tokensLimit} ({pct}%)
-          </div>
+          {tokensLimit > 0 ? (
+            <div className="progress-track" aria-label={t.budgetsTokens}>
+              <div className="progress-fill" style={{ width: `${pct}%` }} />
+            </div>
+          ) : null}
         </section>
 
         <section className="panel" aria-labelledby="profiles-heading">
@@ -408,6 +458,7 @@ export function DashboardPanels({
           </div>
           {onCreateProfile ? (
             <form onSubmit={handleCreateProfile} className="list-stack" style={{ marginBottom: 12 }}>
+              <div className="form-grid-2">
               <div className="field">
                 <label htmlFor="profile-id-input">{t.profileIdLabel}</label>
                 <input
@@ -454,6 +505,7 @@ export function DashboardPanels({
                   value={profileTone}
                   onChange={(e) => setProfileTone(e.target.value)}
                 />
+              </div>
               </div>
               <div>
                 <button

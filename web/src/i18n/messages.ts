@@ -161,6 +161,17 @@ export interface Messages {
   personaExampleAssistantLabel: string;
   personaAddExampleAction: string;
   personaDeleteExampleAction: string;
+  appearanceLabel: string;
+  roleOwner: string;
+  roleOperator: string;
+  roleViewer: string;
+  subsystemTelegram: string;
+  subsystemScheduler: string;
+  subsystemLive: string;
+  subsystemOffline: string;
+  chatTelegramPrefix: string;
+  chatPrivateUntitled: string;
+  budgetUnlimited: string;
 }
 
 export const MESSAGES: Record<AdminLocale, Messages> = {
@@ -331,6 +342,17 @@ export const MESSAGES: Record<AdminLocale, Messages> = {
     personaExampleAssistantLabel: "Ответ ассистента",
     personaAddExampleAction: "Добавить пример",
     personaDeleteExampleAction: "Удалить",
+    appearanceLabel: "Оформление",
+    roleOwner: "Владелец",
+    roleOperator: "Оператор",
+    roleViewer: "Наблюдатель",
+    subsystemTelegram: "Telegram-клиент",
+    subsystemScheduler: "Планировщик задач",
+    subsystemLive: "Активен",
+    subsystemOffline: "Офлайн",
+    chatTelegramPrefix: "Telegram",
+    chatPrivateUntitled: "Личный чат",
+    budgetUnlimited: "Без лимита",
   },
   en: {
     appTitle: "TGAGENT Next",
@@ -499,5 +521,16 @@ export const MESSAGES: Record<AdminLocale, Messages> = {
     personaExampleAssistantLabel: "Assistant reply",
     personaAddExampleAction: "Add Example",
     personaDeleteExampleAction: "Remove",
+    appearanceLabel: "Appearance",
+    roleOwner: "Owner",
+    roleOperator: "Operator",
+    roleViewer: "Viewer",
+    subsystemTelegram: "Telegram Client",
+    subsystemScheduler: "Task Scheduler",
+    subsystemLive: "Active",
+    subsystemOffline: "Offline",
+    chatTelegramPrefix: "Telegram",
+    chatPrivateUntitled: "Private chat",
+    budgetUnlimited: "Unlimited",
   },
 };

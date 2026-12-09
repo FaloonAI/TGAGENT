@@ -23,6 +23,7 @@ import ipaddress
 import json
 import mimetypes
 import secrets
+import socket
 import ssl
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -1819,6 +1820,7 @@ class AdminAPIServer:
             sessions=sessions,
         )
         self._server: asyncio.AbstractServer | None = None
+        self._container_server: asyncio.AbstractServer | None = None
         self.bound_port: int = 0
 
     async def start(self) -> None:
@@ -1842,8 +1844,26 @@ class AdminAPIServer:
         sockets = self._server.sockets
         if sockets:
             self.bound_port = int(sockets[0].getsockname()[1])
+        if is_loopback_host(self.config.host) and await asyncio.to_thread(
+            Path("/.dockerenv").is_file
+        ):
+            try:
+                container_ip = socket.gethostbyname(socket.gethostname())
+            except OSError:
+                container_ip = ""
+            if container_ip and not is_loopback_host(container_ip):
+                self._container_server = await asyncio.start_server(
+                    self._handle_client,
+                    host=container_ip,
+                    port=self.bound_port or self.config.port,
+                    ssl=ssl_ctx,
+                )
 
     async def stop(self) -> None:
+        if self._container_server is not None:
+            self._container_server.close()
+            await self._container_server.wait_closed()
+            self._container_server = None
         if self._server is not None:
             self._server.close()
             await self._server.wait_closed()

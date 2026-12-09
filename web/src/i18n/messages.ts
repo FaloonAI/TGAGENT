@@ -120,6 +120,47 @@ export interface Messages {
   profileIdLabel: string;
   profileNameLabel: string;
   profileCreateAction: string;
+  accentLabel: string;
+  densityLabel: string;
+  densityComfortable: string;
+  densityCompact: string;
+  chatSearchPlaceholder: string;
+  chatSseLive: string;
+  chatToolInspector: string;
+  chatNoMessages: string;
+  policyTitle: string;
+  policyReadOnly: string;
+  policyDefaultTier: string;
+  policyAllow: string;
+  policyConfirm: string;
+  policyDeny: string;
+  policyReset: string;
+  policyChatOverride: string;
+  pluginsTitle: string;
+  pluginEnabled: string;
+  pluginDisabled: string;
+  pluginEnableAction: string;
+  pluginDisableAction: string;
+  pluginTools: string;
+  pluginMissingReqs: string;
+  llmProviderLabel: string;
+  llmBaseUrlLabel: string;
+  llmApiKeyLabel: string;
+  llmApiKeySet: string;
+  llmApiKeyNotSet: string;
+  logsTitle: string;
+  logsOnlyErrors: string;
+  logsAllEvents: string;
+  memoryDeleteAction: string;
+  memoryResetSummaryAction: string;
+  personaRolePromptLabel: string;
+  personaStyleRulesLabel: string;
+  personaToneLabel: string;
+  personaExamplesTitle: string;
+  personaExampleUserLabel: string;
+  personaExampleAssistantLabel: string;
+  personaAddExampleAction: string;
+  personaDeleteExampleAction: string;
 }
 
 export const MESSAGES: Record<AdminLocale, Messages> = {
@@ -249,6 +290,47 @@ export const MESSAGES: Record<AdminLocale, Messages> = {
     profileIdLabel: "ID профиля",
     profileNameLabel: "Название",
     profileCreateAction: "Создать профиль",
+    accentLabel: "Акцент",
+    densityLabel: "Плотность",
+    densityComfortable: "Обычная",
+    densityCompact: "Компактная",
+    chatSearchPlaceholder: "Поиск диалога...",
+    chatSseLive: "Live SSE",
+    chatToolInspector: "Инспектор вызовов инструментов",
+    chatNoMessages: "Выберите диалог слева или запустите новый запрос.",
+    policyTitle: "Матрица политик (PermissionEngine)",
+    policyReadOnly: "Режим только чтения",
+    policyDefaultTier: "По уровню риска",
+    policyAllow: "Разрешить",
+    policyConfirm: "Подтверждать",
+    policyDeny: "Запретить",
+    policyReset: "Сброс",
+    policyChatOverride: "Override",
+    pluginsTitle: "Каталог плагинов и инструментов",
+    pluginEnabled: "Включён",
+    pluginDisabled: "Отключён",
+    pluginEnableAction: "Включить",
+    pluginDisableAction: "Отключить",
+    pluginTools: "Инструменты",
+    pluginMissingReqs: "Отсутствуют зависимости",
+    llmProviderLabel: "Провайдер LLM",
+    llmBaseUrlLabel: "Base URL (опционально)",
+    llmApiKeyLabel: "Новый API-ключ (write-only)",
+    llmApiKeySet: "Ключ установлен",
+    llmApiKeyNotSet: "Ключ не задан",
+    logsTitle: "Структурированные логи и диагностика",
+    logsOnlyErrors: "Только ошибки",
+    logsAllEvents: "Все события",
+    memoryDeleteAction: "Удалить факт",
+    memoryResetSummaryAction: "Сбросить сводку",
+    personaRolePromptLabel: "Описание роли",
+    personaStyleRulesLabel: "Правила стиля",
+    personaToneLabel: "Тон",
+    personaExamplesTitle: "Примеры ответов персоны",
+    personaExampleUserLabel: "Запрос пользователя",
+    personaExampleAssistantLabel: "Ответ ассистента",
+    personaAddExampleAction: "Добавить пример",
+    personaDeleteExampleAction: "Удалить",
   },
   en: {
     appTitle: "TGAGENT Next",
@@ -376,5 +458,46 @@ export const MESSAGES: Record<AdminLocale, Messages> = {
     profileIdLabel: "Profile ID",
     profileNameLabel: "Name",
     profileCreateAction: "Create Profile",
+    accentLabel: "Accent",
+    densityLabel: "Density",
+    densityComfortable: "Comfortable",
+    densityCompact: "Compact",
+    chatSearchPlaceholder: "Filter conversations...",
+    chatSseLive: "Live SSE",
+    chatToolInspector: "Tool-call inspector",
+    chatNoMessages: "Select a conversation or start a new run.",
+    policyTitle: "Policy Matrix (PermissionEngine)",
+    policyReadOnly: "Read-only mode",
+    policyDefaultTier: "Tier default",
+    policyAllow: "Allow",
+    policyConfirm: "Confirm",
+    policyDeny: "Deny",
+    policyReset: "Reset",
+    policyChatOverride: "Override",
+    pluginsTitle: "Plugins & Tools Catalog",
+    pluginEnabled: "Enabled",
+    pluginDisabled: "Disabled",
+    pluginEnableAction: "Enable",
+    pluginDisableAction: "Disable",
+    pluginTools: "Tools",
+    pluginMissingReqs: "Missing requirements",
+    llmProviderLabel: "LLM Provider",
+    llmBaseUrlLabel: "Base URL (optional)",
+    llmApiKeyLabel: "New API Key (write-only)",
+    llmApiKeySet: "Key configured",
+    llmApiKeyNotSet: "Key not set",
+    logsTitle: "Structured Logs & Diagnostics",
+    logsOnlyErrors: "Errors only",
+    logsAllEvents: "All events",
+    memoryDeleteAction: "Delete fact",
+    memoryResetSummaryAction: "Reset summary",
+    personaRolePromptLabel: "Role description",
+    personaStyleRulesLabel: "Style rules",
+    personaToneLabel: "Tone",
+    personaExamplesTitle: "Persona Examples",
+    personaExampleUserLabel: "User input",
+    personaExampleAssistantLabel: "Assistant reply",
+    personaAddExampleAction: "Add Example",
+    personaDeleteExampleAction: "Remove",
   },
 };

@@ -35,6 +35,7 @@ from typing import Any, Literal
 from urllib.parse import parse_qs
 
 from tgagent.config.local import mask
+from tgagent.config.policy import load_chat_overrides
 from tgagent.config.settings import Settings
 from tgagent.errors import ConfigError
 from tgagent.interfaces.admin import RuntimeAdmin
@@ -47,7 +48,14 @@ from tgagent.interfaces.admin_i18n import (
 from tgagent.interfaces.admin_runs import AdminRunManager
 from tgagent.observability.logging import get_logger
 from tgagent.persona.models import PersonaPolicyError, PersonaProfile, PersonaStatus
-from tgagent.risk import PolicyDecision
+from tgagent.plugins import (
+    PluginError,
+    PluginState,
+    ensure_record,
+    load_plugins,
+    missing_requirements,
+)
+from tgagent.risk import PolicyDecision, RiskTier
 from tgagent.scheduler.notifications import NotificationOutbox
 from tgagent.security.consent import ConsentStore
 from tgagent.security.permissions import OperationRequest, PermissionEngine
@@ -56,10 +64,12 @@ from tgagent.storage.base import Storage
 from tgagent.storage.models import (
     AuditEntry,
     EventSubscription,
+    MemoryScope,
     NotificationState,
     ScheduledTask,
     ScheduleKind,
     TaskStatus,
+    build_memory_scope_key,
 )
 from tgagent.telegram.accounts import AccountLifecycleManager
 
@@ -459,7 +469,9 @@ class AdminRouter:
                     await self._stream_run_events(send, run_id, actor, headers)
                     return
 
-            status_code, body = await self._dispatch(method, path, raw_body, actor, locale)
+            status_code, body = await self._dispatch(
+                method, path, raw_body, actor, locale, query=query
+            )
             if method in _MUTATING_METHODS and idem_key and status_code < 500:
                 self._idempotency.store(
                     actor_id=actor.actor_id,
@@ -634,6 +646,8 @@ class AdminRouter:
         raw_body: bytes,
         actor: AdminActor,
         locale: AdminLocale,
+        *,
+        query: dict[str, list[str]] | None = None,
     ) -> tuple[int, dict[str, Any]]:
         if method == "GET" and path == "/api/v1/health":
             return 200, {"ok": True, "message": localize("health_ok", locale), "version": "v1"}
@@ -695,8 +709,20 @@ class AdminRouter:
         if method == "GET" and path == "/api/v1/budgets":
             return await self._handle_budgets()
 
-        if method == "GET" and path == "/api/v1/memory":
-            return await self._handle_memory(actor)
+        if path == "/api/v1/memory" or path.startswith("/api/v1/memory/"):
+            return await self._handle_memory(method, path, raw_body, actor, locale, query=query)
+
+        if path == "/api/v1/policy":
+            return await self._handle_policy(method, raw_body, actor, locale)
+
+        if path == "/api/v1/plugins" or path.startswith("/api/v1/plugins/"):
+            return await self._handle_plugins(method, path, raw_body, actor, locale)
+
+        if method == "GET" and path == "/api/v1/logs":
+            return await self._handle_logs(actor, query=query)
+
+        if path == "/api/v1/personas" or path.startswith("/api/v1/personas/"):
+            return await self._handle_personas(method, path, raw_body, actor, locale, query=query)
 
         if method == "GET" and path == "/api/v1/notifications":
             return await self._handle_notifications(actor)
@@ -736,6 +762,12 @@ class AdminRouter:
                     "model": cfg_settings.llm.model,
                     "base_url": cfg_settings.llm.base_url,
                     "api_key_set": bool(cfg_settings.llm.api_key),
+                    "available_providers": [
+                        "openai",
+                        "anthropic",
+                        "openai-compatible",
+                        "ollama",
+                    ],
                 }
                 if cfg_settings is not None
                 else {}
@@ -810,6 +842,9 @@ class AdminRouter:
                         "name": p.name,
                         "status": p.status.value,
                         "conversation_language": p.conversation_language,
+                        "role_description": p.role_description,
+                        "style_rules": p.style_rules,
+                        "tone": p.tone,
                     }
                     for p in profiles
                 ]
@@ -1168,27 +1203,455 @@ class AdminRouter:
             "totals": {"requests": 0, "tokens_used": 0, "tokens_limit": 0},
         }
 
-    async def _handle_memory(self, actor: AdminActor) -> tuple[int, dict[str, Any]]:
+    @staticmethod
+    def _parse_memory_scope(scope_key: str | None) -> MemoryScope:
+        if not scope_key:
+            return MemoryScope()
+        parts: dict[str, str] = {}
+        for chunk in scope_key.split("|"):
+            if "=" in chunk:
+                k, v = chunk.split("=", 1)
+                parts[k.strip()] = v.strip()
+        chat_raw = parts.get("chat")
+        part_raw = parts.get("participant")
+        return MemoryScope(
+            profile_id=parts.get("profile", "default") or "default",
+            account_id=parts.get("account", "default") or "default",
+            chat_id=None if not chat_raw or chat_raw == "*" else chat_raw,
+            participant_id=None if not part_raw or part_raw == "*" else part_raw,
+        )
+
+    async def _handle_memory(
+        self,
+        method: str,
+        path: str,
+        raw_body: bytes,
+        actor: AdminActor,
+        locale: AdminLocale,
+        *,
+        query: dict[str, list[str]] | None = None,
+    ) -> tuple[int, dict[str, Any]]:
         if self.context.storage is None:
             raise _APIError(503, "service_unavailable")
-        facts = await self.context.storage.memory.list_all(limit=100)
-        quarantined = await self.context.storage.memory.list_quarantined(limit=50)
-        quarantined_keys = {(f.scope_key, f.key) for f in quarantined}
+
+        if method == "GET" and path == "/api/v1/memory":
+            facts = await self.context.storage.memory.list_all(limit=150)
+            quarantined = await self.context.storage.memory.list_quarantined(limit=50)
+            quarantined_keys = {(f.scope_key, f.key) for f in quarantined}
+            items = []
+            for fact in [*facts, *[q for q in quarantined if q not in facts]]:
+                if actor.allowed_scopes and fact.scope_key not in actor.allowed_scopes:
+                    continue
+                items.append(
+                    {
+                        "key": fact.key,
+                        "category": fact.category,
+                        "scope_key": fact.scope_key,
+                        "value": _redact_value(str(fact.value)[:240], self._known_secrets),
+                        "quarantined": (fact.scope_key, fact.key) in quarantined_keys,
+                        "updated_at": fact.updated_at.isoformat(),
+                    }
+                )
+            return 200, {"items": items}
+
+        if method == "DELETE" and path == "/api/v1/memory":
+            self._require_role(actor, frozenset({"owner", "operator"}))
+            self._check_policy("admin.memory.delete")
+            key = (query or {}).get("key", [""])[0].strip()
+            scope_key = (query or {}).get("scope", [""])[0].strip() or None
+            if not key:
+                raise _APIError(400, "validation_error", details={"field": "key"})
+            if scope_key is not None:
+                self._require_scope(actor, scope_key)
+            scope = self._parse_memory_scope(scope_key)
+            deleted = await self.context.storage.memory.delete(key, scope=scope)
+            await self._record_audit(
+                actor=actor,
+                tool_name="admin.memory.delete",
+                summary={"key": key, "scope_key": scope.scope_key, "deleted": deleted},
+            )
+            return 200, {
+                "ok": True,
+                "deleted": deleted,
+                "message": localize("memory_deleted", locale),
+            }
+
+        if method == "POST" and path == "/api/v1/memory/summary/reset":
+            self._require_role(actor, frozenset({"owner", "operator"}))
+            self._check_policy("admin.memory.reset")
+            body = self._parse_json(raw_body)
+            scope_key = str(body.get("scope_key", "")).strip() or None
+            if scope_key is not None:
+                self._require_scope(actor, scope_key)
+            scope = self._parse_memory_scope(scope_key)
+            reset = await self.context.storage.memory.reset_summary(
+                scope, reason=f"admin:{actor.actor_id}"
+            )
+            await self._record_audit(
+                actor=actor,
+                tool_name="admin.memory.reset_summary",
+                summary={"scope_key": scope.scope_key, "reset": reset},
+            )
+            return 200, {
+                "ok": True,
+                "reset": reset,
+                "message": localize("memory_summary_reset", locale),
+            }
+
+        raise _APIError(404, "unsupported_endpoint")
+
+    async def _handle_policy(
+        self,
+        method: str,
+        raw_body: bytes,
+        actor: AdminActor,
+        locale: AdminLocale,
+    ) -> tuple[int, dict[str, Any]]:
+        if self.context.permissions is None:
+            raise _APIError(503, "service_unavailable")
+
+        cfg_settings = self._get_settings()
+        perm_settings = self.context.permissions.settings
+
+        if method == "GET":
+            chat_overrides = (
+                load_chat_overrides(cfg_settings.data_dir) if cfg_settings is not None else {}
+            )
+            canonical_methods = sorted(
+                {
+                    "send_message",
+                    "edit_message",
+                    "delete_message",
+                    "forward_messages",
+                    "send_reaction",
+                    "read_messages",
+                    "get_dialogs",
+                    "search_messages",
+                    "get_chat_info",
+                    "create_group",
+                    "leave_chat",
+                    "pin_message",
+                    "schedule.create",
+                    "subscribe.create",
+                    *perm_settings.method_overrides.keys(),
+                }
+            )
+            methods_payload = []
+            for m in canonical_methods:
+                exp = self.context.permissions.explain(m)
+                methods_payload.append(
+                    {
+                        "method": m,
+                        "risk": exp.risk.value,
+                        "decision": exp.decision.value,
+                        "source": ", ".join(exp.matched_overrides)
+                        if exp.matched_overrides
+                        else "tier_default",
+                        "from_chat_override": m in chat_overrides,
+                    }
+                )
+            return 200, {
+                "read_only_mode": perm_settings.read_only_mode,
+                "non_interactive_decision": perm_settings.non_interactive_decision.value,
+                "defaults": {
+                    tier.value: perm_settings.defaults.get(tier, PolicyDecision.DENY).value
+                    for tier in RiskTier
+                },
+                "methods": methods_payload,
+            }
+
+        if method == "POST":
+            self._require_role(actor, frozenset({"owner"}))
+            self._check_policy("admin.policy.update")
+            if self.context.admin is None:
+                raise _APIError(503, "service_unavailable")
+            body = self._parse_json(raw_body)
+            target_method = str(body.get("method", "")).strip()
+            decision_raw = str(body.get("decision", "")).strip().lower()
+            if not target_method or decision_raw not in {"allow", "confirm", "deny", "reset"}:
+                raise _APIError(400, "validation_error")
+
+            cmd = (
+                f"reset {target_method}"
+                if decision_raw == "reset"
+                else f"{decision_raw} {target_method}"
+            )
+            res = self.context.admin.policy(cmd)
+            if not res.ok or res.message.startswith("❌"):
+                raise _APIError(400, "policy_denied", details={"reason": res.message})
+
+            await self._record_audit(
+                actor=actor,
+                tool_name="admin.policy.update",
+                summary={"method": target_method, "decision": decision_raw},
+            )
+            msg_key = "policy_reset" if decision_raw == "reset" else "policy_updated"
+            return 200, {
+                "ok": True,
+                "message": localize(msg_key, locale),
+                "detail": res.message,
+            }
+
+        raise _APIError(404, "unsupported_endpoint")
+
+    async def _handle_plugins(
+        self,
+        method: str,
+        path: str,
+        raw_body: bytes,
+        actor: AdminActor,
+        locale: AdminLocale,
+    ) -> tuple[int, dict[str, Any]]:
+        cfg_settings = self._get_settings()
+        if cfg_settings is None:
+            raise _APIError(503, "service_unavailable")
+
+        if method == "GET" and path == "/api/v1/plugins":
+            _tools, report = load_plugins(cfg_settings)
+            items = []
+            for entry in report:
+                manifest = entry.manifest
+                installed = entry.installed
+                safe_config: list[dict[str, Any]] = []
+                for key, val in sorted(installed.config.items()):
+                    is_secret = any(
+                        hint in key.lower() for hint in ("key", "token", "secret", "password")
+                    )
+                    safe_config.append(
+                        {
+                            "key": key,
+                            "is_secret": is_secret,
+                            "value_set": bool(val),
+                            "value": "[REDACTED]" if is_secret else str(val),
+                        }
+                    )
+                items.append(
+                    {
+                        "name": manifest.name,
+                        "version": manifest.version,
+                        "description": manifest.description,
+                        "builtin": installed.builtin,
+                        "source": "builtin" if installed.builtin else installed.source,
+                        "enabled": installed.enabled,
+                        "ok": entry.ok,
+                        "error": entry.error or "",
+                        "missing_requirements": missing_requirements(manifest),
+                        "tools": [
+                            {"name": t.name, "description": t.description} for t in entry.tools
+                        ],
+                        "config": safe_config,
+                    }
+                )
+            return 200, {"items": items}
+
+        if method == "POST" and path.startswith("/api/v1/plugins/"):
+            self._require_role(actor, frozenset({"owner"}))
+            if self.context.admin is None:
+                raise _APIError(503, "service_unavailable")
+
+            rest = path.removeprefix("/api/v1/plugins/")
+            if rest.endswith("/toggle"):
+                name = rest.removesuffix("/toggle").strip("/")
+                self._check_policy("admin.plugins.toggle", target=name)
+                body = self._parse_json(raw_body)
+                if "enabled" not in body or not isinstance(body["enabled"], bool):
+                    raise _APIError(400, "validation_error", details={"field": "enabled"})
+                verb = "on" if body["enabled"] else "off"
+                try:
+                    res = await self.context.admin.plugins(f"{verb} {name}")
+                except PluginError as exc:
+                    raise _APIError(400, "validation_error", details={"reason": str(exc)}) from exc
+                await self._record_audit(
+                    actor=actor,
+                    tool_name="admin.plugins.toggle",
+                    summary={"plugin": name, "enabled": body["enabled"]},
+                )
+                return 200, {
+                    "ok": res.ok,
+                    "message": localize("plugin_updated", locale),
+                    "detail": res.message,
+                }
+
+            if rest.endswith("/config"):
+                name = rest.removesuffix("/config").strip("/")
+                self._check_policy("admin.plugins.config", target=name)
+                body = self._parse_json(raw_body)
+                key = str(body.get("key", "")).strip()
+                value = str(body.get("value", ""))
+                if not key:
+                    raise _APIError(400, "validation_error", details={"field": "key"})
+                is_secret = any(
+                    hint in key.lower() for hint in ("key", "token", "secret", "password")
+                )
+                if is_secret and value:
+                    self._known_secrets.add(value)
+                state = PluginState(cfg_settings.data_dir)
+                ensure_record(state, name, settings=cfg_settings)
+                res = await self.context.admin.plugins(f"set {name} {key} {value}")
+                await self._record_audit(
+                    actor=actor,
+                    tool_name="admin.plugins.config",
+                    summary={"plugin": name, "key": key, "value": value},
+                )
+                return 200, {
+                    "ok": res.ok,
+                    "message": localize("plugin_updated", locale),
+                    "detail": res.message,
+                }
+
+        raise _APIError(404, "unsupported_endpoint")
+
+    async def _handle_logs(
+        self,
+        actor: AdminActor,
+        *,
+        query: dict[str, list[str]] | None = None,
+    ) -> tuple[int, dict[str, Any]]:
+        if self.context.storage is None:
+            raise _APIError(503, "service_unavailable")
+
+        limit_raw = (query or {}).get("limit", ["100"])[0]
+        try:
+            limit = max(1, min(300, int(limit_raw)))
+        except ValueError:
+            limit = 100
+        only_errors = (query or {}).get("only_errors", ["false"])[0].lower() == "true"
+
+        entries = await self.context.storage.audit.list_recent(limit=limit)
         items = []
-        for fact in [*facts, *[q for q in quarantined if q not in facts]]:
-            if actor.allowed_scopes and fact.scope_key not in actor.allowed_scopes:
+        for e in entries:
+            if only_errors and e.succeeded:
                 continue
             items.append(
                 {
-                    "key": fact.key,
-                    "category": fact.category,
-                    "scope_key": fact.scope_key,
-                    "value": _redact_value(str(fact.value)[:240], self._known_secrets),
-                    "quarantined": (fact.scope_key, fact.key) in quarantined_keys,
-                    "updated_at": fact.updated_at.isoformat(),
+                    "id": e.id,
+                    "timestamp": e.timestamp.isoformat(),
+                    "run_id": e.run_id,
+                    "method": e.method,
+                    "argument_preview": _redact_value(e.argument_preview, self._known_secrets),
+                    "succeeded": e.succeeded,
+                    "origin": e.origin,
+                    "level": "info" if e.succeeded else "error",
                 }
             )
-        return 200, {"items": items}
+        status_data = self.context.status_provider() if self.context.status_provider else {}
+        return 200, {
+            "items": items,
+            "diagnostics": {
+                "actor_id": actor.actor_id,
+                "components": status_data.get("components", []),
+                "mode": status_data.get("mode", "offline"),
+                "connected": bool(status_data.get("connected", False)),
+            },
+        }
+
+    async def _handle_personas(
+        self,
+        method: str,
+        path: str,
+        raw_body: bytes,
+        actor: AdminActor,
+        locale: AdminLocale,
+        *,
+        query: dict[str, list[str]] | None = None,
+    ) -> tuple[int, dict[str, Any]]:
+        if self.context.storage is None:
+            raise _APIError(503, "service_unavailable")
+        personas = self.context.storage.personas
+
+        if method == "GET" and path == "/api/v1/personas":
+            profiles = await personas.list_profiles()
+            persona_id = (query or {}).get("persona_id", [""])[0].strip()
+            scope_key = (query or {}).get("scope", [""])[0].strip() or build_memory_scope_key()
+            if not persona_id and profiles:
+                persona_id = profiles[0].persona_id
+            examples = (
+                await personas.list_examples(persona_id, scope_key=scope_key, limit=50)
+                if persona_id
+                else []
+            )
+            return 200, {
+                "profiles": [
+                    {
+                        "persona_id": p.persona_id,
+                        "version": p.version,
+                        "name": p.name,
+                        "status": p.status.value,
+                        "conversation_language": p.conversation_language,
+                        "role_description": p.role_description,
+                        "style_rules": p.style_rules,
+                        "tone": p.tone,
+                    }
+                    for p in profiles
+                ],
+                "examples": [
+                    {
+                        "example_id": ex.example_id,
+                        "persona_id": ex.persona_id,
+                        "scope_key": ex.scope_key,
+                        "user_input": _redact_value(ex.user_input, self._known_secrets),
+                        "assistant_reply": _redact_value(ex.assistant_reply, self._known_secrets),
+                        "source": ex.source.value,
+                        "created_at": ex.created_at.isoformat(),
+                    }
+                    for ex in examples
+                ],
+                "scope_key": scope_key,
+            }
+
+        if method == "POST" and path.startswith("/api/v1/personas/") and path.endswith("/examples"):
+            self._require_role(actor, frozenset({"owner", "operator"}))
+            self._check_policy("admin.personas.example.add")
+            if self.context.admin is None:
+                raise _APIError(503, "service_unavailable")
+            persona_id = path.removeprefix("/api/v1/personas/").removesuffix("/examples").strip("/")
+            body = self._parse_json(raw_body)
+            user_input = str(body.get("user_input", "")).strip()
+            assistant_reply = str(body.get("assistant_reply", "")).strip()
+            scope_key = str(body.get("scope_key", "")).strip() or build_memory_scope_key()
+            if not persona_id or not user_input or not assistant_reply:
+                raise _APIError(400, "validation_error")
+            self._require_scope(actor, scope_key)
+            example_id = str(body.get("example_id", "")).strip() or f"ex-{secrets.token_hex(6)}"
+            res = await self.context.admin.add_persona_example(
+                example_id=example_id,
+                persona_id=persona_id,
+                scope_key=scope_key,
+                user_input=user_input,
+                assistant_reply=assistant_reply,
+            )
+            await self._record_audit(
+                actor=actor,
+                tool_name="admin.personas.example.add",
+                summary={"persona_id": persona_id, "example_id": example_id},
+            )
+            return 201, {
+                "ok": res.ok,
+                "example_id": example_id,
+                "message": localize("persona_example_added", locale),
+            }
+
+        if method == "DELETE" and path.startswith("/api/v1/personas/examples/"):
+            self._require_role(actor, frozenset({"owner", "operator"}))
+            self._check_policy("admin.personas.example.remove")
+            if self.context.admin is None:
+                raise _APIError(503, "service_unavailable")
+            example_id = path.removeprefix("/api/v1/personas/examples/").strip("/")
+            if not example_id:
+                raise _APIError(400, "validation_error")
+            res = await self.context.admin.remove_persona_example(example_id=example_id)
+            await self._record_audit(
+                actor=actor,
+                tool_name="admin.personas.example.remove",
+                summary={"example_id": example_id, "removed": res.changed},
+            )
+            return 200, {
+                "ok": True,
+                "removed": res.changed,
+                "message": localize("persona_example_removed", locale),
+            }
+
+        raise _APIError(404, "unsupported_endpoint")
 
     async def _handle_notifications(self, actor: AdminActor) -> tuple[int, dict[str, Any]]:
         if self.context.storage is None:

@@ -187,6 +187,94 @@ function createMockFetch(state: MockState) {
       });
     }
 
+    if (url.endsWith("/api/v1/policy") && method === "GET") {
+      return Response.json({
+        read_only_mode: false,
+        non_interactive_decision: "confirm",
+        defaults: { read_only: "allow", externally_visible: "confirm" },
+        methods: [
+          {
+            method: "send_message",
+            risk: "externally_visible",
+            decision: "confirm",
+            source: "tier_default",
+            from_chat_override: false,
+          },
+        ],
+      });
+    }
+    if (url.endsWith("/api/v1/policy") && method === "POST") {
+      return Response.json({ ok: true, message: "Обновлено" });
+    }
+    if (url.endsWith("/api/v1/plugins") && method === "GET") {
+      return Response.json({
+        items: [
+          {
+            name: "web-search",
+            version: "1.0.0",
+            description: "Search plugin",
+            builtin: true,
+            source: "builtin",
+            enabled: true,
+            ok: true,
+            error: "",
+            missing_requirements: [],
+            tools: [{ name: "web_search", description: "Search web" }],
+            config: [],
+          },
+        ],
+      });
+    }
+    if (url.includes("/api/v1/plugins/") && url.endsWith("/toggle") && method === "POST") {
+      return Response.json({ ok: true, message: "Обновлено" });
+    }
+    if (url.endsWith("/api/v1/logs") && method === "GET") {
+      return Response.json({
+        items: [
+          {
+            id: 1,
+            timestamp: "2026-12-09T10:00:00Z",
+            run_id: "r1",
+            method: "admin.status",
+            argument_preview: "{}",
+            succeeded: true,
+            origin: "admin_api",
+            level: "info",
+          },
+        ],
+        diagnostics: { mode: "offline", connected: false, components: [] },
+      });
+    }
+    if (url.endsWith("/api/v1/personas") && method === "GET") {
+      return Response.json({
+        profiles: [{ persona_id: "default", name: "Default", status: "active", locale: "ru" }],
+        examples: [
+          {
+            example_id: "ex-1",
+            persona_id: "default",
+            scope_key: "profile=default|account=default|chat=*|participant=*",
+            user_input: "Привет",
+            assistant_reply: "Здравствуйте!",
+            source: "owner_authored",
+            created_at: "2026-12-09T10:00:00Z",
+          },
+        ],
+        scope_key: "profile=default|account=default|chat=*|participant=*",
+      });
+    }
+    if (url.includes("/api/v1/personas/") && url.endsWith("/examples") && method === "POST") {
+      return Response.json({ ok: true, example_id: "ex-2", message: "Добавлено" }, { status: 201 });
+    }
+    if (url.includes("/api/v1/personas/examples/") && method === "DELETE") {
+      return Response.json({ ok: true, removed: true, message: "Удалено" });
+    }
+    if (url.includes("/api/v1/memory") && method === "DELETE") {
+      return Response.json({ ok: true, deleted: true, message: "Удалено" });
+    }
+    if (url.endsWith("/api/v1/memory/summary/reset") && method === "POST") {
+      return Response.json({ ok: true, reset: true, message: "Сброшено" });
+    }
+
     return Response.json({ error: { code: "not_found", message: "Not found" } }, { status: 404 });
   };
 
@@ -503,7 +591,95 @@ describe("B16 Web UI", () => {
           },
         });
       }
-      return Response.json({ error: { code: "not_found", message: "Not found" } }, { status: 404 });
+      if (url.endsWith("/api/v1/policy") && method === "GET") {
+      return Response.json({
+        read_only_mode: false,
+        non_interactive_decision: "confirm",
+        defaults: { read_only: "allow", externally_visible: "confirm" },
+        methods: [
+          {
+            method: "send_message",
+            risk: "externally_visible",
+            decision: "confirm",
+            source: "tier_default",
+            from_chat_override: false,
+          },
+        ],
+      });
+    }
+    if (url.endsWith("/api/v1/policy") && method === "POST") {
+      return Response.json({ ok: true, message: "Обновлено" });
+    }
+    if (url.endsWith("/api/v1/plugins") && method === "GET") {
+      return Response.json({
+        items: [
+          {
+            name: "web-search",
+            version: "1.0.0",
+            description: "Search plugin",
+            builtin: true,
+            source: "builtin",
+            enabled: true,
+            ok: true,
+            error: "",
+            missing_requirements: [],
+            tools: [{ name: "web_search", description: "Search web" }],
+            config: [],
+          },
+        ],
+      });
+    }
+    if (url.includes("/api/v1/plugins/") && url.endsWith("/toggle") && method === "POST") {
+      return Response.json({ ok: true, message: "Обновлено" });
+    }
+    if (url.endsWith("/api/v1/logs") && method === "GET") {
+      return Response.json({
+        items: [
+          {
+            id: 1,
+            timestamp: "2026-12-09T10:00:00Z",
+            run_id: "r1",
+            method: "admin.status",
+            argument_preview: "{}",
+            succeeded: true,
+            origin: "admin_api",
+            level: "info",
+          },
+        ],
+        diagnostics: { mode: "offline", connected: false, components: [] },
+      });
+    }
+    if (url.endsWith("/api/v1/personas") && method === "GET") {
+      return Response.json({
+        profiles: [{ persona_id: "default", name: "Default", status: "active", locale: "ru" }],
+        examples: [
+          {
+            example_id: "ex-1",
+            persona_id: "default",
+            scope_key: "profile=default|account=default|chat=*|participant=*",
+            user_input: "Привет",
+            assistant_reply: "Здравствуйте!",
+            source: "owner_authored",
+            created_at: "2026-12-09T10:00:00Z",
+          },
+        ],
+        scope_key: "profile=default|account=default|chat=*|participant=*",
+      });
+    }
+    if (url.includes("/api/v1/personas/") && url.endsWith("/examples") && method === "POST") {
+      return Response.json({ ok: true, example_id: "ex-2", message: "Добавлено" }, { status: 201 });
+    }
+    if (url.includes("/api/v1/personas/examples/") && method === "DELETE") {
+      return Response.json({ ok: true, removed: true, message: "Удалено" });
+    }
+    if (url.includes("/api/v1/memory") && method === "DELETE") {
+      return Response.json({ ok: true, deleted: true, message: "Удалено" });
+    }
+    if (url.endsWith("/api/v1/memory/summary/reset") && method === "POST") {
+      return Response.json({ ok: true, reset: true, message: "Сброшено" });
+    }
+
+    return Response.json({ error: { code: "not_found", message: "Not found" } }, { status: 404 });
     };
 
     const client = new AdminApiClient("http://127.0.0.1:8420", mockFetch);
@@ -596,5 +772,56 @@ describe("B16 Web UI", () => {
     const expandBtn = screen.getByRole("button", { name: "Развернуть боковое меню" });
     expect(expandBtn).toHaveAttribute("aria-expanded", "false");
     expect(container.querySelector(".app-frame.is-collapsed")).not.toBeNull();
+  });
+
+  it("supports B23 policy matrix, plugins, write-only LLM key, personas, memory, and UI customization", async () => {
+    const user = userEvent.setup();
+    const state = defaultMockState();
+    const { mockFetch, calls } = createMockFetch(state);
+    const client = new AdminApiClient("http://127.0.0.1:8420", mockFetch);
+
+    render(
+      <App
+        client={client}
+        initialAuth={{ mode: "bearer", bearerToken: "test-owner-secret" }}
+      />
+    );
+
+    await waitFor(() => expect(screen.getByText("В сети (Live)")).toBeInTheDocument());
+
+    // UI accent and density customization
+    await user.click(screen.getByRole("button", { name: "Акцент: indigo" }));
+    expect(document.documentElement.getAttribute("data-accent")).toBe("indigo");
+    await user.click(screen.getByRole("button", { name: "Плотность" }));
+    expect(document.documentElement.getAttribute("data-density")).toBe("compact");
+
+    // Policy matrix
+    await user.click(screen.getByRole("button", { name: "Одобрения и согласия" }));
+    expect(screen.getByText("Матрица политик (PermissionEngine)")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Запретить" }));
+    expect(calls.some((r) => r.url.endsWith("/api/v1/policy") && r.method === "POST")).toBe(true);
+
+    // Plugins & write-only LLM API key
+    await user.click(screen.getByRole("button", { name: "Задачи и настройки" }));
+    expect(screen.getByText("Каталог плагинов и инструментов")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Отключить" }));
+    expect(calls.some((r) => r.url.includes("/api/v1/plugins/web-search/toggle"))).toBe(true);
+
+    const apiKeyInput = screen.getByLabelText("Новый API-ключ (write-only)") as HTMLInputElement;
+    await user.type(apiKeyInput, "sk-write-only-test-key");
+    await user.click(screen.getByRole("button", { name: "Сохранить настройки" }));
+    expect(apiKeyInput.value).toBe("");
+
+    // Personas examples
+    await user.click(screen.getByRole("button", { name: "Профили и бюджеты" }));
+    expect(screen.getByText("Примеры ответов персоны")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Удалить" }));
+    expect(calls.some((r) => r.url.includes("/api/v1/personas/examples/ex-1"))).toBe(true);
+
+    // Memory delete & summary reset
+    await user.click(screen.getByRole("button", { name: "Память и аудит" }));
+    await user.click(screen.getByRole("button", { name: "Удалить факт" }));
+    await user.click(screen.getByRole("button", { name: "Сбросить сводку" }));
+    expect(calls.some((r) => r.url.includes("/api/v1/memory/summary/reset"))).toBe(true);
   });
 });

@@ -24,7 +24,31 @@ import { ChatWorkspace } from "./components/ChatWorkspace";
 import { DashboardPanels } from "./components/DashboardPanels";
 import { OperationsPanels } from "./components/OperationsPanels";
 import { MESSAGES } from "./i18n/messages";
-import type { AdminLocale, DashboardSnapshot, NavSection, ThemeMode } from "./types/api";
+import type {
+  AccentPreset,
+  AdminLocale,
+  DashboardSnapshot,
+  NavSection,
+  ThemeMode,
+  UiDensity,
+} from "./types/api";
+
+function readUiPref<T extends string>(key: string, allowed: readonly T[], fallback: T): T {
+  try {
+    const val = window.localStorage.getItem(key) as T | null;
+    return val && allowed.includes(val) ? val : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function saveUiPref(key: string, value: string): void {
+  try {
+    window.localStorage.setItem(key, value);
+  } catch {
+    // Ignore storage errors in restricted environments
+  }
+}
 
 interface AppProps {
   client?: AdminApiClient;
@@ -39,7 +63,15 @@ export function App({
 }: AppProps) {
   const client = useMemo(() => injectedClient ?? new AdminApiClient(), [injectedClient]);
   const [locale, setLocale] = useState<AdminLocale>(initialLocale);
-  const [theme, setTheme] = useState<ThemeMode>("dark");
+  const [theme, setTheme] = useState<ThemeMode>(() =>
+    readUiPref<ThemeMode>("tgagent.ui.theme", ["amoled", "dark", "light"], "dark")
+  );
+  const [accent, setAccent] = useState<AccentPreset>(() =>
+    readUiPref<AccentPreset>("tgagent.ui.accent", ["teal", "indigo", "emerald", "amber"], "teal")
+  );
+  const [density, setDensity] = useState<UiDensity>(() =>
+    readUiPref<UiDensity>("tgagent.ui.density", ["comfortable", "compact"], "comfortable")
+  );
   const [auth, setAuth] = useState<AuthCredentials | null>(initialAuth);
   const [section, setSection] = useState<NavSection>("overview");
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(false);
@@ -61,6 +93,14 @@ export function App({
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
   }, [theme]);
+
+  useEffect(() => {
+    document.documentElement.setAttribute("data-accent", accent);
+  }, [accent]);
+
+  useEffect(() => {
+    document.documentElement.setAttribute("data-density", density);
+  }, [density]);
 
   const refresh = useCallback(
     async (activeAuth: AuthCredentials, activeLocale: AdminLocale) => {
@@ -191,6 +231,35 @@ export function App({
           <div className="topbar-controls">
             {localeSwitcher}
             {themeSwitcher}
+            <div className="accent-dots" role="group" aria-label={t.accentLabel}>
+              {(["teal", "indigo", "emerald", "amber"] as const).map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  className={`accent-dot is-${preset} ${accent === preset ? "is-active" : ""}`}
+                  aria-label={`${t.accentLabel}: ${preset}`}
+                  aria-pressed={accent === preset}
+                  onClick={() => {
+                    setAccent(preset);
+                    saveUiPref("tgagent.ui.accent", preset);
+                  }}
+                />
+              ))}
+            </div>
+            <button
+              type="button"
+              className="btn btn-sm"
+              aria-label={t.densityLabel}
+              onClick={() =>
+                setDensity((d) => {
+                  const next = d === "comfortable" ? "compact" : "comfortable";
+                  saveUiPref("tgagent.ui.density", next);
+                  return next;
+                })
+              }
+            >
+              {density === "compact" ? t.densityCompact : t.densityComfortable}
+            </button>
           </div>
         </header>
 
@@ -294,6 +363,35 @@ export function App({
             ) : null}
             {localeSwitcher}
             {themeSwitcher}
+            <div className="accent-dots" role="group" aria-label={t.accentLabel}>
+              {(["teal", "indigo", "emerald", "amber"] as const).map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  className={`accent-dot is-${preset} ${accent === preset ? "is-active" : ""}`}
+                  aria-label={`${t.accentLabel}: ${preset}`}
+                  aria-pressed={accent === preset}
+                  onClick={() => {
+                    setAccent(preset);
+                    saveUiPref("tgagent.ui.accent", preset);
+                  }}
+                />
+              ))}
+            </div>
+            <button
+              type="button"
+              className="btn btn-sm"
+              aria-label={t.densityLabel}
+              onClick={() =>
+                setDensity((d) => {
+                  const next = d === "comfortable" ? "compact" : "comfortable";
+                  saveUiPref("tgagent.ui.density", next);
+                  return next;
+                })
+              }
+            >
+              {density === "compact" ? t.densityCompact : t.densityComfortable}
+            </button>
             <button
               type="button"
               className="btn"
@@ -398,6 +496,7 @@ export function App({
                 t={t}
                 jobs={snapshot.jobs}
                 accounts={snapshot.accounts}
+                plugins={snapshot.plugins}
                 settings={snapshot.settings}
                 activeAccount={activeAccount}
                 busyKey={busyKey}
@@ -422,6 +521,11 @@ export function App({
                 }
                 onDeleteJob={(id) =>
                   void runMutation(`job:delete:${id}`, () => client.deleteJob(auth, locale, id))
+                }
+                onTogglePlugin={(name, enabled) =>
+                  void runMutation(`plugin:${name}`, () =>
+                    client.togglePlugin(auth, locale, name, enabled)
+                  )
                 }
                 onSaveSettings={(payload) =>
                   void runMutation("settings:save", () =>
@@ -468,6 +572,31 @@ export function App({
                 onCreateProfile={(payload) =>
                   void runMutation("profile:create", () =>
                     client.createProfile(auth, locale, payload)
+                  )
+                }
+                onUpdatePolicy={(methodName, decision) =>
+                  void runMutation(`policy:${methodName}`, () =>
+                    client.updatePolicy(auth, locale, methodName, decision)
+                  )
+                }
+                onDeleteMemory={(key, scopeKey) =>
+                  void runMutation(`memory:del:${key}`, () =>
+                    client.deleteMemoryFact(auth, locale, key, scopeKey)
+                  )
+                }
+                onResetMemorySummary={(scopeKey) =>
+                  void runMutation("memory:reset-summary", () =>
+                    client.resetMemorySummary(auth, locale, scopeKey)
+                  )
+                }
+                onAddPersonaExample={(personaId, payload) =>
+                  void runMutation("persona:example", () =>
+                    client.addPersonaExample(auth, locale, personaId, payload)
+                  )
+                }
+                onDeletePersonaExample={(exampleId) =>
+                  void runMutation(`persona:ex:${exampleId}`, () =>
+                    client.deletePersonaExample(auth, locale, exampleId)
                   )
                 }
               />

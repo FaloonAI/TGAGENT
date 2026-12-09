@@ -14,7 +14,22 @@ interface DashboardPanelsProps {
   onReconcileNotification: (notificationId: string) => void;
   onCreateSubscription?: (payload: { chat_id: number; event_type: string }) => void;
   onToggleSubscription?: (subId: string, paused: boolean) => void;
-  onCreateProfile?: (payload: { persona_id: string; name: string; locale: AdminLocale }) => void;
+  onCreateProfile?: (payload: {
+    persona_id: string;
+    name: string;
+    locale: AdminLocale;
+    role_description?: string;
+    style_rules?: string;
+    tone?: string;
+  }) => void;
+  onUpdatePolicy?: (method: string, decision: "allow" | "confirm" | "deny" | "reset") => void;
+  onDeleteMemory?: (key: string, scopeKey: string) => void;
+  onResetMemorySummary?: (scopeKey: string) => void;
+  onAddPersonaExample?: (
+    personaId: string,
+    payload: { user_input: string; assistant_reply: string }
+  ) => void;
+  onDeletePersonaExample?: (exampleId: string) => void;
 }
 
 export function DashboardPanels({
@@ -29,12 +44,24 @@ export function DashboardPanels({
   onCreateSubscription,
   onToggleSubscription,
   onCreateProfile,
+  onUpdatePolicy,
+  onDeleteMemory,
+  onResetMemorySummary,
+  onAddPersonaExample,
+  onDeletePersonaExample,
 }: DashboardPanelsProps) {
   const [subChatId, setSubChatId] = useState("");
   const [subEventType, setSubEventType] = useState("new_message");
   const [profileId, setProfileId] = useState("");
   const [profileName, setProfileName] = useState("");
+  const [profileRole, setProfileRole] = useState("");
+  const [profileStyle, setProfileStyle] = useState("");
+  const [profileTone, setProfileTone] = useState("");
+  const [exPersonaId, setExPersonaId] = useState("default");
+  const [exUserInput, setExUserInput] = useState("");
+  const [exAssistantReply, setExAssistantReply] = useState("");
   const [auditFilter, setAuditFilter] = useState("");
+  const [onlyErrors, setOnlyErrors] = useState(false);
 
   const handleCreateSub = (event: FormEvent) => {
     event.preventDefault();
@@ -47,9 +74,30 @@ export function DashboardPanels({
   const handleCreateProfile = (event: FormEvent) => {
     event.preventDefault();
     if (!profileId.trim() || !profileName.trim() || !onCreateProfile) return;
-    onCreateProfile({ persona_id: profileId.trim(), name: profileName.trim(), locale: "ru" });
+    onCreateProfile({
+      persona_id: profileId.trim(),
+      name: profileName.trim(),
+      locale: "ru",
+      role_description: profileRole.trim(),
+      style_rules: profileStyle.trim(),
+      tone: profileTone.trim(),
+    });
     setProfileId("");
     setProfileName("");
+    setProfileRole("");
+    setProfileStyle("");
+    setProfileTone("");
+  };
+
+  const handleAddExample = (event: FormEvent) => {
+    event.preventDefault();
+    if (!exUserInput.trim() || !exAssistantReply.trim() || !onAddPersonaExample) return;
+    onAddPersonaExample(exPersonaId.trim() || "default", {
+      user_input: exUserInput.trim(),
+      assistant_reply: exAssistantReply.trim(),
+    });
+    setExUserInput("");
+    setExAssistantReply("");
   };
   const pendingApprovals = snapshot.approvals.filter((a) => a.status === "pending").length;
   const activeConsents = snapshot.consents.filter((c) => c.active).length;
@@ -211,6 +259,82 @@ export function DashboardPanels({
           )}
         </section>
 
+        <section className="panel" aria-labelledby="policy-heading">
+          <div className="panel-header">
+            <h2 id="policy-heading" className="panel-title">
+              {t.policyTitle}
+            </h2>
+            {snapshot.policy?.read_only_mode ? (
+              <span className="badge badge-warn">{t.policyReadOnly}</span>
+            ) : null}
+          </div>
+          {!snapshot.policy || snapshot.policy.methods.length === 0 ? (
+            <p className="muted">{t.emptyItems}</p>
+          ) : (
+            <div style={{ overflowX: "auto" }}>
+              <table className="policy-table">
+                <thead>
+                  <tr>
+                    <th>Method</th>
+                    <th>Risk</th>
+                    <th>Decision</th>
+                    <th>Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {snapshot.policy.methods.map((rule) => (
+                    <tr key={rule.method}>
+                      <td className="mono">
+                        {rule.method}{" "}
+                        {rule.from_chat_override ? (
+                          <span className="badge badge-warn">{t.policyChatOverride}</span>
+                        ) : null}
+                      </td>
+                      <td className="mono muted">{rule.risk}</td>
+                      <td>
+                        <span
+                          className={`badge ${
+                            rule.decision === "allow"
+                              ? "badge-live"
+                              : rule.decision === "deny"
+                                ? "badge-danger"
+                                : "badge-warn"
+                          }`}
+                        >
+                          {rule.decision}
+                        </span>
+                      </td>
+                      <td>
+                        {onUpdatePolicy ? (
+                          <div className="row-actions">
+                            {(["allow", "confirm", "deny", "reset"] as const).map((dec) => (
+                              <button
+                                key={dec}
+                                type="button"
+                                className="btn btn-sm"
+                                disabled={busyKey === `policy:${rule.method}`}
+                                onClick={() => onUpdatePolicy(rule.method, dec)}
+                              >
+                                {dec === "allow"
+                                  ? t.policyAllow
+                                  : dec === "confirm"
+                                    ? t.policyConfirm
+                                    : dec === "deny"
+                                      ? t.policyDeny
+                                      : t.policyReset}
+                              </button>
+                            ))}
+                          </div>
+                        ) : null}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+
         <section className="panel" aria-labelledby="consents-heading">
           <div className="panel-header">
             <h2 id="consents-heading" className="panel-title">
@@ -304,6 +428,33 @@ export function DashboardPanels({
                   required
                 />
               </div>
+              <div className="field">
+                <label htmlFor="profile-role-input">{t.personaRolePromptLabel}</label>
+                <input
+                  id="profile-role-input"
+                  className="input"
+                  value={profileRole}
+                  onChange={(e) => setProfileRole(e.target.value)}
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="profile-style-input">{t.personaStyleRulesLabel}</label>
+                <input
+                  id="profile-style-input"
+                  className="input"
+                  value={profileStyle}
+                  onChange={(e) => setProfileStyle(e.target.value)}
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="profile-tone-input">{t.personaToneLabel}</label>
+                <input
+                  id="profile-tone-input"
+                  className="input"
+                  value={profileTone}
+                  onChange={(e) => setProfileTone(e.target.value)}
+                />
+              </div>
               <div>
                 <button
                   type="submit"
@@ -328,6 +479,82 @@ export function DashboardPanels({
                     </div>
                   </div>
                   <span className="badge badge-live">{p.status}</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+
+        <section className="panel" aria-labelledby="persona-examples-heading">
+          <div className="panel-header">
+            <h2 id="persona-examples-heading" className="panel-title">
+              {t.personaExamplesTitle}
+            </h2>
+          </div>
+          {onAddPersonaExample ? (
+            <form onSubmit={handleAddExample} className="list-stack" style={{ marginBottom: 12 }}>
+              <div className="field">
+                <label htmlFor="ex-persona-input">{t.profileIdLabel}</label>
+                <input
+                  id="ex-persona-input"
+                  className="input"
+                  value={exPersonaId}
+                  onChange={(e) => setExPersonaId(e.target.value)}
+                  required
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="ex-user-input">{t.personaExampleUserLabel}</label>
+                <input
+                  id="ex-user-input"
+                  className="input"
+                  value={exUserInput}
+                  onChange={(e) => setExUserInput(e.target.value)}
+                  required
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="ex-assistant-input">{t.personaExampleAssistantLabel}</label>
+                <input
+                  id="ex-assistant-input"
+                  className="input"
+                  value={exAssistantReply}
+                  onChange={(e) => setExAssistantReply(e.target.value)}
+                  required
+                />
+              </div>
+              <div>
+                <button
+                  type="submit"
+                  className="btn btn-primary"
+                  disabled={busyKey === "persona:example"}
+                >
+                  {t.personaAddExampleAction}
+                </button>
+              </div>
+            </form>
+          ) : null}
+          {!snapshot.personas || snapshot.personas.examples.length === 0 ? (
+            <p className="muted">{t.emptyItems}</p>
+          ) : (
+            <div className="list-stack">
+              {snapshot.personas.examples.map((ex) => (
+                <div key={ex.example_id} className="list-row">
+                  <div className="row-main">
+                    <div className="mono">{ex.persona_id}</div>
+                    <div>{ex.user_input}</div>
+                    <div className="muted">{ex.assistant_reply}</div>
+                  </div>
+                  {onDeletePersonaExample ? (
+                    <button
+                      type="button"
+                      className="btn btn-danger btn-sm"
+                      disabled={busyKey === `persona:ex:${ex.example_id}`}
+                      onClick={() => onDeletePersonaExample(ex.example_id)}
+                    >
+                      {t.personaDeleteExampleAction}
+                    </button>
+                  ) : null}
                 </div>
               ))}
             </div>
@@ -466,6 +693,16 @@ export function DashboardPanels({
           <h2 id="memory-heading" className="panel-title">
             {t.memoryTitle}
           </h2>
+          {onResetMemorySummary ? (
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              disabled={busyKey === "memory:reset-summary"}
+              onClick={() => onResetMemorySummary("")}
+            >
+              {t.memoryResetSummaryAction}
+            </button>
+          ) : null}
         </div>
         {snapshot.memory.length === 0 ? (
           <p className="muted">{t.emptyItems}</p>
@@ -480,7 +717,21 @@ export function DashboardPanels({
                     {m.category} • {m.scope_key}
                   </div>
                 </div>
-                {m.quarantined ? <span className="badge badge-warn">{t.memoryQuarantined}</span> : null}
+                <div className="row-actions">
+                  {m.quarantined ? (
+                    <span className="badge badge-warn">{t.memoryQuarantined}</span>
+                  ) : null}
+                  {onDeleteMemory ? (
+                    <button
+                      type="button"
+                      className="btn btn-danger btn-sm"
+                      disabled={busyKey === `memory:del:${m.key}`}
+                      onClick={() => onDeleteMemory(m.key, m.scope_key)}
+                    >
+                      {t.memoryDeleteAction}
+                    </button>
+                  ) : null}
+                </div>
               </div>
             ))}
           </div>
@@ -490,23 +741,33 @@ export function DashboardPanels({
       <section className="panel" aria-labelledby="audit-heading">
         <div className="panel-header">
           <h2 id="audit-heading" className="panel-title">
-            {t.auditTitle}
+            {t.logsTitle}
           </h2>
-          <input
-            aria-label={t.auditFilterPlaceholder}
-            className="input"
-            style={{ maxWidth: 260 }}
-            placeholder={t.auditFilterPlaceholder}
-            value={auditFilter}
-            onChange={(e) => setAuditFilter(e.target.value)}
-          />
+          <div className="controls">
+            <button
+              type="button"
+              className={`btn btn-sm ${onlyErrors ? "btn-primary" : ""}`}
+              onClick={() => setOnlyErrors((v) => !v)}
+            >
+              {onlyErrors ? t.logsOnlyErrors : t.logsAllEvents}
+            </button>
+            <input
+              aria-label={t.auditFilterPlaceholder}
+              className="input"
+              style={{ maxWidth: 220 }}
+              placeholder={t.auditFilterPlaceholder}
+              value={auditFilter}
+              onChange={(e) => setAuditFilter(e.target.value)}
+            />
+          </div>
         </div>
-        {snapshot.audit.length === 0 ? (
+        {(snapshot.logs?.items ?? snapshot.audit).length === 0 ? (
           <p className="muted">{t.emptyItems}</p>
         ) : (
           <div className="list-stack">
-            {snapshot.audit
+            {(snapshot.logs?.items ?? snapshot.audit)
               .filter((a) => {
+                if (onlyErrors && a.succeeded) return false;
                 const q = auditFilter.trim().toLowerCase();
                 if (!q) return true;
                 return (

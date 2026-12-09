@@ -1,12 +1,13 @@
-import { Bot, Shield } from "lucide-react";
+import { Bot, Puzzle, Shield, Sliders } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import type { Messages } from "../i18n/messages";
-import type { AccountItem, AdminLocale, JobItem, SettingsSnapshot } from "../types/api";
+import type { AccountItem, AdminLocale, JobItem, PluginItem, SettingsSnapshot } from "../types/api";
 
 interface OperationsPanelsProps {
   t: Messages;
   jobs: JobItem[];
   accounts: AccountItem[];
+  plugins: PluginItem[];
   settings: SettingsSnapshot | null;
   activeAccount: string;
   busyKey: string | null;
@@ -21,6 +22,7 @@ interface OperationsPanelsProps {
   }) => void;
   onToggleJob: (jobId: string, enabled: boolean) => void;
   onDeleteJob: (jobId: string) => void;
+  onTogglePlugin: (name: string, enabled: boolean) => void;
   onSaveSettings: (payload: Record<string, unknown>) => void;
 }
 
@@ -28,6 +30,7 @@ export function OperationsPanels({
   t,
   jobs,
   accounts,
+  plugins,
   settings,
   activeAccount,
   busyKey,
@@ -37,15 +40,21 @@ export function OperationsPanels({
   onCreateJob,
   onToggleJob,
   onDeleteJob,
+  onTogglePlugin,
   onSaveSettings,
 }: OperationsPanelsProps) {
   const [jobName, setJobName] = useState("");
   const [jobPrompt, setJobPrompt] = useState("");
   const [jobSchedule, setJobSchedule] = useState("*/30 * * * *");
   const [settingsLocale, setSettingsLocale] = useState<AdminLocale>(
-    settings?.admin?.locale ?? "ru"
+    settings?.locale ?? settings?.admin?.locale ?? "ru"
+  );
+  const [settingsProvider, setSettingsProvider] = useState<string>(
+    settings?.llm?.provider ?? "openai"
   );
   const [settingsModel, setSettingsModel] = useState<string>(settings?.llm?.model ?? "");
+  const [settingsBaseUrl, setSettingsBaseUrl] = useState<string>(settings?.llm?.base_url ?? "");
+  const [settingsApiKey, setSettingsApiKey] = useState<string>("");
 
   const handleJobSubmit = (event: FormEvent) => {
     event.preventDefault();
@@ -62,14 +71,28 @@ export function OperationsPanels({
 
   const handleSettingsSubmit = (event: FormEvent) => {
     event.preventDefault();
+    const llmPayload: Record<string, string> = {};
+    if (settingsProvider.trim()) llmPayload.provider = settingsProvider.trim();
+    if (settingsModel.trim()) llmPayload.model = settingsModel.trim();
+    if (settingsBaseUrl.trim()) llmPayload.base_url = settingsBaseUrl.trim();
+    if (settingsApiKey.trim()) llmPayload.api_key = settingsApiKey.trim();
+
     const payload: Record<string, unknown> = {
-      admin: { locale: settingsLocale },
+      locale: settingsLocale,
     };
-    if (settingsModel.trim()) {
-      payload.llm = { model: settingsModel.trim() };
+    if (Object.keys(llmPayload).length > 0) {
+      payload.llm = llmPayload;
     }
     onSaveSettings(payload);
+    setSettingsApiKey("");
   };
+
+  const providers = settings?.llm?.available_providers ?? [
+    "openai",
+    "anthropic",
+    "openai-compatible",
+    "ollama",
+  ];
 
   return (
     <>
@@ -211,11 +234,71 @@ export function OperationsPanels({
         )}
       </section>
 
+      <section className="panel" aria-labelledby="plugins-heading">
+        <div className="panel-header">
+          <div className="panel-title-wrap">
+            <span className="nav-icon-badge" aria-hidden="true">
+              <Puzzle size={15} />
+            </span>
+            <h2 id="plugins-heading" className="panel-title">
+              {t.pluginsTitle}
+            </h2>
+          </div>
+        </div>
+        {plugins.length === 0 ? (
+          <p className="muted">{t.emptyItems}</p>
+        ) : (
+          <div className="plugin-grid">
+            {plugins.map((plugin) => (
+              <div key={plugin.name} className="plugin-card">
+                <div>
+                  <div className="panel-header" style={{ marginBottom: "8px" }}>
+                    <strong className="mono">{plugin.name}</strong>
+                    <span className={`badge ${plugin.ok ? "badge-live" : "badge-warn"}`}>
+                      {plugin.enabled ? t.pluginEnabled : t.pluginDisabled}
+                    </span>
+                  </div>
+                  <p className="muted">{plugin.description}</p>
+                  {plugin.tools.length > 0 ? (
+                    <div className="muted mono" style={{ marginTop: "6px" }}>
+                      {t.pluginTools}: {plugin.tools.map((tool) => tool.name).join(", ")}
+                    </div>
+                  ) : null}
+                  {plugin.missing_requirements.length > 0 ? (
+                    <div className="alert alert-danger" style={{ marginTop: "8px" }}>
+                      {t.pluginMissingReqs}: {plugin.missing_requirements.join(", ")}
+                    </div>
+                  ) : null}
+                </div>
+                <div className="row-actions">
+                  <button
+                    type="button"
+                    className={`btn ${plugin.enabled ? "" : "btn-primary"}`}
+                    disabled={busyKey === `plugin:${plugin.name}`}
+                    onClick={() => onTogglePlugin(plugin.name, !plugin.enabled)}
+                  >
+                    {plugin.enabled ? t.pluginDisableAction : t.pluginEnableAction}
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
       <section className="panel" aria-labelledby="settings-heading">
         <div className="panel-header">
-          <h2 id="settings-heading" className="panel-title">
-            {t.settingsTitle}
-          </h2>
+          <div className="panel-title-wrap">
+            <span className="nav-icon-badge" aria-hidden="true">
+              <Sliders size={15} />
+            </span>
+            <h2 id="settings-heading" className="panel-title">
+              {t.settingsTitle}
+            </h2>
+          </div>
+          <span className={`badge ${settings?.llm?.api_key_set ? "badge-live" : "badge-warn"}`}>
+            {settings?.llm?.api_key_set ? t.llmApiKeySet : t.llmApiKeyNotSet}
+          </span>
         </div>
         <p className="muted">{t.settingsSecretMaskedNotice}</p>
         <form onSubmit={handleSettingsSubmit} className="list-stack">
@@ -232,12 +315,49 @@ export function OperationsPanels({
             </select>
           </div>
           <div className="field">
+            <label htmlFor="settings-provider-select">{t.llmProviderLabel}</label>
+            <select
+              id="settings-provider-select"
+              className="select"
+              value={settingsProvider}
+              onChange={(e) => setSettingsProvider(e.target.value)}
+            >
+              {providers.map((p) => (
+                <option key={p} value={p}>
+                  {p}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="field">
             <label htmlFor="settings-model-input">{t.settingsModelLabel}</label>
             <input
               id="settings-model-input"
               className="input"
               value={settingsModel}
               onChange={(e) => setSettingsModel(e.target.value)}
+            />
+          </div>
+          <div className="field">
+            <label htmlFor="settings-baseurl-input">{t.llmBaseUrlLabel}</label>
+            <input
+              id="settings-baseurl-input"
+              className="input"
+              value={settingsBaseUrl}
+              onChange={(e) => setSettingsBaseUrl(e.target.value)}
+              placeholder="https://api.openai.com/v1"
+            />
+          </div>
+          <div className="field">
+            <label htmlFor="settings-apikey-input">{t.llmApiKeyLabel}</label>
+            <input
+              id="settings-apikey-input"
+              type="password"
+              className="input"
+              autoComplete="off"
+              value={settingsApiKey}
+              onChange={(e) => setSettingsApiKey(e.target.value)}
+              placeholder="sk-..."
             />
           </div>
           <div>

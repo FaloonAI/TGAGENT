@@ -140,6 +140,34 @@ _CATALOG: dict[str, dict[AdminLocale, str]] = {
         "ru": "Выполнена аварийная остановка активных процессов.",
         "en": "Emergency stop executed for active tasks and subscriptions.",
     },
+    "policy_updated": {
+        "ru": "Правило политики безопасности обновлено.",
+        "en": "Security policy rule updated.",
+    },
+    "policy_reset": {
+        "ru": "Переопределение политики сброшено.",
+        "en": "Policy override reset.",
+    },
+    "plugin_updated": {
+        "ru": "Состояние плагина обновлено.",
+        "en": "Plugin state updated.",
+    },
+    "memory_deleted": {
+        "ru": "Запись памяти удалена.",
+        "en": "Memory entry deleted.",
+    },
+    "memory_summary_reset": {
+        "ru": "Сводка памяти сброшена.",
+        "en": "Memory summary reset.",
+    },
+    "persona_example_added": {
+        "ru": "Пример персоны добавлен.",
+        "en": "Persona example added.",
+    },
+    "persona_example_removed": {
+        "ru": "Пример персоны удалён.",
+        "en": "Persona example removed.",
+    },
     # RuntimeAdmin: memory & persona
     "admin_memory_unavailable": {
         "ru": "Хранилище памяти не подключено.",

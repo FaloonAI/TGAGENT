@@ -10,9 +10,14 @@ import type {
   DashboardSnapshot,
   HealthResponse,
   JobItem,
+  LogsSnapshot,
   MemoryItem,
   NotificationItem,
+  PersonasSnapshot,
+  PluginItem,
+  PolicySnapshot,
   ProfileItem,
+  RunEvent,
   RunItem,
   SettingsSnapshot,
   StatusResponse,
@@ -139,6 +144,10 @@ export class AdminApiClient {
       conversations,
       runs,
       settingsResp,
+      policyResp,
+      pluginsResp,
+      logsResp,
+      personasResp,
     ] = await Promise.all([
       this.request<HealthResponse>("/api/v1/health", auth, locale),
       this.request<StatusResponse>("/api/v1/status", auth, locale),
@@ -162,6 +171,10 @@ export class AdminApiClient {
         locale,
         {}
       ),
+      this.requestOptional<PolicySnapshot | null>("/api/v1/policy", auth, locale, null),
+      this.requestOptional<{ items: PluginItem[] }>("/api/v1/plugins", auth, locale, { items: [] }),
+      this.requestOptional<LogsSnapshot | null>("/api/v1/logs", auth, locale, null),
+      this.requestOptional<PersonasSnapshot | null>("/api/v1/personas", auth, locale, null),
     ]);
 
     const settingsObj =
@@ -185,6 +198,10 @@ export class AdminApiClient {
       conversations: conversations.items ?? [],
       runs: runs.items ?? [],
       settings: settingsObj && Object.keys(settingsObj).length > 0 ? settingsObj : null,
+      policy: policyResp,
+      plugins: pluginsResp.items ?? [],
+      logs: logsResp,
+      personas: personasResp,
     };
   }
 
@@ -355,13 +372,163 @@ export class AdminApiClient {
   async createProfile(
     auth: AuthCredentials,
     locale: AdminLocale,
-    payload: { persona_id: string; name: string; locale: AdminLocale }
+    payload: {
+      persona_id: string;
+      name: string;
+      locale: AdminLocale;
+      role_description?: string;
+      style_rules?: string;
+      tone?: string;
+    }
   ): Promise<{ ok: boolean; message: string }> {
-    return this.request("/api/v1/profiles", auth, locale, {
+    return this.request(`/api/v1/profiles/${encodeURIComponent(payload.persona_id)}`, auth, locale, {
+      method: "PUT",
+      body: payload,
+      idempotencyPrefix: `profile-save-${payload.persona_id}`,
+    });
+  }
+
+  async updatePolicy(
+    auth: AuthCredentials,
+    locale: AdminLocale,
+    methodName: string,
+    decision: "allow" | "confirm" | "deny" | "reset"
+  ): Promise<{ ok: boolean; message: string }> {
+    return this.request("/api/v1/policy", auth, locale, {
+      method: "POST",
+      body: { method: methodName, decision },
+      idempotencyPrefix: `policy-${methodName}-${decision}`,
+    });
+  }
+
+  async togglePlugin(
+    auth: AuthCredentials,
+    locale: AdminLocale,
+    name: string,
+    enabled: boolean
+  ): Promise<{ ok: boolean; message: string }> {
+    return this.request(`/api/v1/plugins/${encodeURIComponent(name)}/toggle`, auth, locale, {
+      method: "POST",
+      body: { enabled },
+      idempotencyPrefix: `plugin-toggle-${name}`,
+    });
+  }
+
+  async setPluginConfig(
+    auth: AuthCredentials,
+    locale: AdminLocale,
+    name: string,
+    key: string,
+    value: string
+  ): Promise<{ ok: boolean; message: string }> {
+    return this.request(`/api/v1/plugins/${encodeURIComponent(name)}/config`, auth, locale, {
+      method: "POST",
+      body: { key, value },
+      idempotencyPrefix: `plugin-cfg-${name}-${key}`,
+    });
+  }
+
+  async deleteMemoryFact(
+    auth: AuthCredentials,
+    locale: AdminLocale,
+    key: string,
+    scopeKey: string
+  ): Promise<{ ok: boolean; message: string }> {
+    const qs = new URLSearchParams({ key, scope: scopeKey }).toString();
+    return this.request(`/api/v1/memory?${qs}`, auth, locale, {
+      method: "DELETE",
+      idempotencyPrefix: `mem-del-${key}`,
+    });
+  }
+
+  async resetMemorySummary(
+    auth: AuthCredentials,
+    locale: AdminLocale,
+    scopeKey = ""
+  ): Promise<{ ok: boolean; message: string }> {
+    return this.request("/api/v1/memory/summary/reset", auth, locale, {
+      method: "POST",
+      body: { scope_key: scopeKey },
+      idempotencyPrefix: "mem-sum-reset",
+    });
+  }
+
+  async addPersonaExample(
+    auth: AuthCredentials,
+    locale: AdminLocale,
+    personaId: string,
+    payload: { user_input: string; assistant_reply: string; scope_key?: string }
+  ): Promise<{ ok: boolean; example_id: string; message: string }> {
+    return this.request(`/api/v1/personas/${encodeURIComponent(personaId)}/examples`, auth, locale, {
       method: "POST",
       body: payload,
-      idempotencyPrefix: `profile-create-${payload.persona_id}`,
+      idempotencyPrefix: `persona-ex-${personaId}`,
     });
+  }
+
+  async deletePersonaExample(
+    auth: AuthCredentials,
+    locale: AdminLocale,
+    exampleId: string
+  ): Promise<{ ok: boolean; message: string }> {
+    return this.request(`/api/v1/personas/examples/${encodeURIComponent(exampleId)}`, auth, locale, {
+      method: "DELETE",
+      idempotencyPrefix: `persona-ex-del-${exampleId}`,
+    });
+  }
+
+  async streamRunEvents(
+    auth: AuthCredentials,
+    locale: AdminLocale,
+    runId: string,
+    onEvent: (event: RunEvent & { status?: string; answer?: string; error?: string; conversation_id?: string }) => void,
+    signal?: AbortSignal
+  ): Promise<void> {
+    const headers: Record<string, string> = {
+      Accept: "text/event-stream",
+      "X-Admin-Locale": locale,
+    };
+    if (auth.mode === "bearer" && auth.bearerToken) {
+      headers.Authorization = `Bearer ${auth.bearerToken}`;
+    }
+    const resp = await this.fetchImpl(
+      `${this.baseUrl}/api/v1/runs/${encodeURIComponent(runId)}/events`,
+      {
+        method: "GET",
+        headers,
+        credentials: "same-origin",
+        signal,
+      }
+    );
+    if (!resp.ok || !resp.body) {
+      throw new ApiClientError(resp.status, "stream_failed", "SSE stream unavailable");
+    }
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let idx = buffer.indexOf("\n\n");
+      while (idx !== -1) {
+        const block = buffer.slice(0, idx);
+        buffer = buffer.slice(idx + 2);
+        for (const line of block.split("\n")) {
+          if (line.startsWith("data: ")) {
+            const raw = line.slice(6).trim();
+            if (raw) {
+              try {
+                onEvent(JSON.parse(raw));
+              } catch {
+                // Ignore malformed keepalive/partial chunks
+              }
+            }
+          }
+        }
+        idx = buffer.indexOf("\n\n");
+      }
+    }
   }
 
   async pauseAccount(

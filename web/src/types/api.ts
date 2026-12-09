@@ -1,5 +1,7 @@
 export type AdminLocale = "ru" | "en";
 export type ThemeMode = "dark" | "amoled" | "light";
+export type AccentPreset = "teal" | "indigo" | "emerald" | "amber";
+export type UiDensity = "comfortable" | "compact";
 export type NavSection =
   | "overview"
   | "chat"
@@ -89,9 +91,92 @@ export interface BudgetsResponse {
 
 export interface ProfileItem {
   persona_id: string;
+  version?: number;
   name: string;
   status: string;
   locale: string;
+  conversation_language?: string;
+  role_description?: string;
+  style_rules?: string;
+  tone?: string;
+}
+
+export interface PersonaExampleItem {
+  example_id: string;
+  persona_id: string;
+  scope_key: string;
+  user_input: string;
+  assistant_reply: string;
+  source: string;
+  created_at: string;
+}
+
+export interface PersonasSnapshot {
+  profiles: ProfileItem[];
+  examples: PersonaExampleItem[];
+  scope_key: string;
+}
+
+export interface PolicyMethodRule {
+  method: string;
+  risk: string;
+  decision: "allow" | "confirm" | "deny";
+  source: string;
+  from_chat_override: boolean;
+}
+
+export interface PolicySnapshot {
+  read_only_mode: boolean;
+  non_interactive_decision: string;
+  defaults: Record<string, string>;
+  methods: PolicyMethodRule[];
+}
+
+export interface PluginToolInfo {
+  name: string;
+  description: string;
+}
+
+export interface PluginConfigEntry {
+  key: string;
+  is_secret: boolean;
+  value_set: boolean;
+  value: string;
+}
+
+export interface PluginItem {
+  name: string;
+  version: string;
+  description: string;
+  builtin: boolean;
+  source: string;
+  enabled: boolean;
+  ok: boolean;
+  error: string;
+  missing_requirements: string[];
+  tools: PluginToolInfo[];
+  config: PluginConfigEntry[];
+}
+
+export interface LogEntry {
+  id: number | string;
+  timestamp: string;
+  run_id: string;
+  method: string;
+  argument_preview: string;
+  succeeded: boolean;
+  origin: string;
+  level: string;
+}
+
+export interface LogsSnapshot {
+  items: LogEntry[];
+  diagnostics: {
+    actor_id?: string;
+    mode?: string;
+    connected?: boolean;
+    components?: ConnectionComponentHealth[];
+  };
 }
 
 export interface SubscriptionItem {
@@ -189,8 +274,15 @@ export interface AccountItem {
 }
 
 export interface SettingsSnapshot {
+  locale?: AdminLocale;
   admin?: { locale?: AdminLocale };
-  llm?: { provider?: string; model?: string; api_key?: string | null };
+  llm?: {
+    provider?: string;
+    model?: string;
+    base_url?: string;
+    api_key_set?: boolean;
+    available_providers?: string[];
+  };
   control?: { enabled?: boolean; trigger?: string };
   permissions?: { non_interactive_decision?: string };
 }
@@ -211,4 +303,8 @@ export interface DashboardSnapshot {
   conversations: ConversationItem[];
   runs: RunItem[];
   settings: SettingsSnapshot | null;
+  policy: PolicySnapshot | null;
+  plugins: PluginItem[];
+  logs: LogsSnapshot | null;
+  personas: PersonasSnapshot | null;
 }

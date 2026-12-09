@@ -11,6 +11,7 @@ The console supports three explicit themes via `<html data-theme="...">`:
 - **`dark` (default):** Deep slate canvas (`#0c0e14`), translucent dark-glass surfaces, ambient cyan/indigo radial glow.
 - **`amoled`:** True black canvas (`#000000`), ultra-dark elevated surfaces (`#07090d` / `#0d1017`) with crisp hairline borders for zero-bleed OLED displays.
 - **`light`:** Soft cool-gray canvas (`#f3f5f9`), frosted white glass surfaces, and deepened cyan accent (`#0891b2`) to preserve WCAG AA contrast.
+- **Accent & Density Customization:** `<html data-accent="teal|indigo|emerald|amber">` overrides `--accent-*` tokens safely, and `<html data-density="comfortable|compact">` adjusts panel/row padding. Only non-secret UI preferences (`tgagent.ui.*`) may be stored in `localStorage` on explicit user change; auth tokens and secrets never touch browser storage.
 
 ## 3. Color Tokens
 | Role | `dark` | `amoled` | `light` | Usage |

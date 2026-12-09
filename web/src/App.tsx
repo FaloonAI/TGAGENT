@@ -225,7 +225,6 @@ export function App({
             {!sidebarCollapsed ? (
               <div style={{ minWidth: 0 }}>
                 <h1 className="topbar-title">{t.appTitle}</h1>
-                <div className="topbar-subtitle">{t.appSubtitle}</div>
               </div>
             ) : null}
           </div>
@@ -275,6 +274,7 @@ export function App({
             >
               {connectionBadge.label}
             </span>
+            <span className="topbar-subtitle">{t.appSubtitle}</span>
           </div>
 
           <div className="topbar-controls">

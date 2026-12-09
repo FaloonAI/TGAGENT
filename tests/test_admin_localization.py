@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -392,17 +393,19 @@ class TestCLILocalizationAndAdminAPI:
     ) -> None:
         runner = CliRunner()
         check_res = runner.invoke(cli_app, ["config", "check"])
+        check_text = re.sub(r"\x1b\[[0-9;]*m", "", check_res.output)
         assert check_res.exit_code == 1
-        assert _has_cyrillic(check_res.output)
+        assert _has_cyrillic(check_text)
         # CI and machine check token remains present
-        assert "missing" in check_res.output.lower()
+        assert "missing" in check_text.lower()
 
         settings = Settings(data_dir=tmp_path)
         with patch("tgagent.interfaces.cli.load_settings", return_value=settings):
             plug_res = runner.invoke(cli_app, ["plugins", "add", "example/plugin"])
+        plug_text = re.sub(r"\x1b\[[0-9;]*m", "", plug_res.output)
         assert plug_res.exit_code != 0
-        assert _has_cyrillic(plug_res.output)
-        assert "plugins.allow_install" in plug_res.output
+        assert _has_cyrillic(plug_text)
+        assert "plugins.allow_install" in plug_text
 
     def test_cli_supports_explicit_english_locale(self, isolated_env: None) -> None:
         runner = CliRunner()
@@ -411,9 +414,10 @@ class TestCLILocalizationAndAdminAPI:
             ["config", "check"],
             env={"TGAGENT_ADMIN__LOCALE": "en"},
         )
+        check_text = re.sub(r"\x1b\[[0-9;]*m", "", check_res.output)
         assert check_res.exit_code == 1
-        assert "Configuration check" in check_res.output
-        assert not _has_cyrillic(check_res.output)
+        assert "Configuration check" in check_text
+        assert not _has_cyrillic(check_text)
 
     async def test_admin_api_respects_settings_locale_and_blocks_non_owner_locale_change(
         self, tmp_path: Path

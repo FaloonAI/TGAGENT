@@ -60,8 +60,10 @@ log into, a shared host, or a container.
 cp .env.example .env                       # fill it in
 
 # Sign in first — this needs a code from Telegram, so it must be interactive.
-docker compose run --rm tgagent login
+# (`tgagent` appears twice: Compose service name, then the `tgagent` binary inside `/opt/entrypoint.py`.)
+docker compose run --rm tgagent tgagent login
 
+# Set TGAGENT_CONTROL__ENABLED=true in .env if you want `serve` to answer `agent ...` commands in Telegram chats.
 docker compose up -d
 docker compose logs -f
 ```
@@ -144,7 +146,7 @@ scp ~/.local/share/tgagent/sessions/tgagent.session server:/srv/tgagent/data/ses
 ssh server 'chmod 600 /srv/tgagent/data/sessions/tgagent.session && chown tgagent: $_'
 ```
 
-Or, for Docker, `docker compose run --rm tgagent login` into the same volume the
+Or, for Docker, `docker compose run --rm tgagent tgagent login` into the same volume the
 daemon uses.
 
 ## Operating
@@ -165,8 +167,12 @@ off) — leave it that way if logs leave the host.
 
 ### Health
 
-`tgagent version` is the healthcheck: it exits non-zero if the install is broken.
-For liveness, watch for `scheduler.task_started` at the cadence you expect.
+`tgagent healthcheck` checks the runtime readiness marker (`ready.json`, exit `0` only after startup succeeds).
+For liveness, watch for `scheduler.task_started` (and `control.listening` when `TGAGENT_CONTROL__ENABLED=true`).
+
+### Admin API and Web UI status (`1.0.0rc1`)
+
+`src/tgagent/interfaces/admin_api.py` (`AdminRouter`, `AdminAPIServer`) and `web/` implement the HTTP/ASGI Admin API and React/Vite operator console modules (approvals, consent, budgets, memory, notifications, accounts, emergency stop). In `1.0.0rc1`, `tgagent serve` and `docker-compose.yml` do **not** start `AdminAPIServer` automatically yet; full CLI/Compose integration and interactive browser chat are planned under **B21**.
 
 ### The audit log is the record
 

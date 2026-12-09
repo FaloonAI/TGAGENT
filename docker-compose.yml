@@ -1,7 +1,7 @@
 # Deployment for the scheduler daemon.
 #
-#   1. cp .env.example .env   and fill it in
-#   2. docker compose run --rm tgagent login      (interactive, one time)
+#   1. cp .env.example .env   and fill it in (set TGAGENT_CONTROL__ENABLED=true for Telegram chat control)
+#   2. docker compose run --rm tgagent tgagent login      (interactive, one time)
 #   3. docker compose up -d
 #
 # Step 2 matters: signing in needs a code from Telegram, so it cannot happen

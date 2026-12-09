@@ -121,9 +121,10 @@ tgagent run "list my 5 most recent chats"
 cp .env.example .env       # fill it in
 
 # Sign in first — this needs a code from Telegram, so it must be interactive.
-docker compose run --rm tgagent login
+# Note: `tgagent` appears twice (Compose service name, then the binary inside the container).
+docker compose run --rm tgagent tgagent login
 
-# Then run the scheduler daemon.
+# Then run the scheduler daemon (set TGAGENT_CONTROL__ENABLED=true in .env to listen in Telegram chats too).
 docker compose up -d
 docker compose logs -f
 ```

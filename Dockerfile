@@ -80,7 +80,7 @@ ENTRYPOINT ["python", "/opt/entrypoint.py"]
 
 # `serve` runs the scheduler, and the Telegram control bridge alongside it when
 # control.enabled is set — one process for both. Sign in before deploying:
-# either interactively (docker run -it --rm -v tgagent-data:/data tgagent login)
+# either interactively (docker run -it --rm -v tgagent-data:/data tgagent tgagent login)
 # or by supplying TGAGENT_SESSION_B64. See docs/deploy-railway.md.
 CMD ["tgagent", "serve"]
 

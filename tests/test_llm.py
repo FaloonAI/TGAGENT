@@ -359,3 +359,270 @@ class TestTheSdkPreflight:
         """It brings its own dependencies; guessing a pip command would be wrong."""
         assert missing_sdk(LLMSettings(provider="fake")) is None
         assert missing_sdk(LLMSettings(provider="something-custom")) is None
+
+
+class TestStreamRetryAndOverloadErrors:
+    """B22: SSE/overload APIError classification and pre-first-chunk stream retries."""
+
+    def test_openai_sse_overload_api_error_is_transient(self) -> None:
+        pytest.importorskip("openai")
+        import httpx
+        import openai
+
+        from tgagent.llm.providers.openai_provider import OpenAICompatibleProvider
+
+        provider = OpenAICompatibleProvider(
+            LLMSettings(provider="openai", model="gpt-4o-mini", api_key="sk-secret")
+        )
+        req = httpx.Request("POST", "https://gateway.example/v1/chat/completions")
+        exc = openai.APIError(
+            "Service temporarily unavailable (503)",
+            request=req,
+            body={"error": {"message": "overloaded", "code": 529}},
+        )
+        translated = provider._translate_error(exc)
+        assert isinstance(translated, LLMTransientError)
+        assert "sk-secret" not in str(translated)
+
+    def test_anthropic_sse_overload_api_error_is_transient(self) -> None:
+        pytest.importorskip("anthropic")
+        import anthropic
+        import httpx
+
+        from tgagent.llm.providers.anthropic_provider import AnthropicProvider
+
+        provider = AnthropicProvider(
+            LLMSettings(provider="anthropic", model="claude-sonnet-4-5", api_key="sk-ant-secret")
+        )
+        req = httpx.Request("POST", "https://api.anthropic.com/v1/messages")
+        exc = anthropic.APIError(
+            "Overloaded",
+            request=req,
+            body={"type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}},
+        )
+        translated = provider._translate_error(exc)
+        assert isinstance(translated, LLMTransientError)
+        assert "sk-ant-secret" not in str(translated)
+
+    async def test_openai_stream_retries_before_first_chunk_without_duplicates(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        pytest.importorskip("openai")
+        from types import SimpleNamespace
+
+        import httpx
+        import openai
+
+        from tgagent.llm.providers.openai_provider import OpenAICompatibleProvider
+
+        provider = OpenAICompatibleProvider(
+            LLMSettings(
+                provider="openai",
+                model="gpt-4o-mini",
+                api_key="sk-secret",
+                max_retries=2,
+                retry_base_delay=0.001,
+                retry_max_delay=0.001,
+            )
+        )
+        req = httpx.Request("POST", "https://gateway.example/v1/chat/completions")
+        attempts = 0
+
+        async def fake_create(**_kwargs: object) -> object:
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise openai.APIError(
+                    "overloaded",
+                    request=req,
+                    body={"error": {"message": "overloaded", "code": 529}},
+                )
+
+            async def _gen():
+                yield SimpleNamespace(
+                    usage=None,
+                    choices=[
+                        SimpleNamespace(
+                            finish_reason=None,
+                            delta=SimpleNamespace(content="hello", tool_calls=None),
+                        )
+                    ],
+                )
+                yield SimpleNamespace(
+                    usage=SimpleNamespace(prompt_tokens=3, completion_tokens=2),
+                    choices=[
+                        SimpleNamespace(
+                            finish_reason="stop",
+                            delta=SimpleNamespace(content=" world", tool_calls=None),
+                        )
+                    ],
+                )
+
+            return _gen()
+
+        monkeypatch.setattr(provider._client.chat.completions, "create", fake_create)
+        events = [
+            ev
+            async for ev in provider.stream(
+                system="sys",
+                messages=[Message.user("hi")],
+            )
+        ]
+        assert attempts == 2
+        texts = [ev.text for ev in events if ev.kind == "text"]
+        assert texts == ["hello", " world"]
+        assert events[-1].kind == "done"
+        assert events[-1].completion is not None
+        assert events[-1].completion.text == "hello world"
+
+    async def test_anthropic_stream_retries_before_first_chunk_without_duplicates(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        pytest.importorskip("anthropic")
+        from types import SimpleNamespace
+
+        import anthropic
+        import httpx
+
+        from tgagent.llm.providers.anthropic_provider import AnthropicProvider
+
+        provider = AnthropicProvider(
+            LLMSettings(
+                provider="anthropic",
+                model="claude-sonnet-4-5",
+                api_key="sk-ant-secret",
+                max_retries=2,
+                retry_base_delay=0.001,
+                retry_max_delay=0.001,
+            )
+        )
+        req = httpx.Request("POST", "https://api.anthropic.com/v1/messages")
+        attempts = 0
+
+        class FakeStreamCtx:
+            def __init__(self, fail: bool) -> None:
+                self._fail = fail
+
+            async def __aenter__(self) -> FakeStreamCtx:
+                if self._fail:
+                    raise anthropic.APIError(
+                        "Overloaded",
+                        request=req,
+                        body={"error": {"type": "overloaded_error"}},
+                    )
+                return self
+
+            async def __aexit__(self, *_args: object) -> None:
+                return None
+
+            def __aiter__(self):
+                async def _iter():
+                    yield SimpleNamespace(
+                        type="content_block_delta",
+                        delta=SimpleNamespace(type="text_delta", text="ok"),
+                    )
+
+                return _iter()
+
+            async def get_final_message(self) -> object:
+                return SimpleNamespace(
+                    stop_reason="end_turn",
+                    content=[SimpleNamespace(type="text", text="ok")],
+                    usage=SimpleNamespace(
+                        input_tokens=2,
+                        output_tokens=1,
+                        cache_read_input_tokens=0,
+                        cache_creation_input_tokens=0,
+                    ),
+                    model="claude-sonnet-4-5",
+                )
+
+        def fake_stream(**_kwargs: object) -> FakeStreamCtx:
+            nonlocal attempts
+            attempts += 1
+            return FakeStreamCtx(fail=(attempts == 1))
+
+        monkeypatch.setattr(provider._client.messages, "stream", fake_stream)
+        events = [
+            ev
+            async for ev in provider.stream(
+                system="sys",
+                messages=[Message.user("hi")],
+            )
+        ]
+        assert attempts == 2
+        assert [ev.text for ev in events if ev.kind == "text"] == ["ok"]
+        assert events[-1].kind == "done"
+
+    async def test_stream_does_not_retry_after_first_chunk_emitted(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        pytest.importorskip("openai")
+        from types import SimpleNamespace
+
+        import httpx
+        import openai
+
+        from tgagent.llm.providers.openai_provider import OpenAICompatibleProvider
+
+        provider = OpenAICompatibleProvider(
+            LLMSettings(
+                provider="openai",
+                model="gpt-4o-mini",
+                api_key="sk-secret",
+                max_retries=2,
+                retry_base_delay=0.001,
+                retry_max_delay=0.001,
+            )
+        )
+        req = httpx.Request("POST", "https://gateway.example/v1/chat/completions")
+        attempts = 0
+
+        async def fake_create(**_kwargs: object) -> object:
+            nonlocal attempts
+            attempts += 1
+
+            async def _gen():
+                yield SimpleNamespace(
+                    usage=None,
+                    choices=[
+                        SimpleNamespace(
+                            finish_reason=None,
+                            delta=SimpleNamespace(content="partial", tool_calls=None),
+                        )
+                    ],
+                )
+                raise openai.APIError(
+                    "overloaded mid-stream",
+                    request=req,
+                    body={"error": {"message": "overloaded", "code": 529}},
+                )
+
+            return _gen()
+
+        monkeypatch.setattr(provider._client.chat.completions, "create", fake_create)
+        seen: list[str] = []
+        with pytest.raises(LLMTransientError):
+            async for ev in provider.stream(system="sys", messages=[Message.user("hi")]):
+                if ev.kind == "text":
+                    seen.append(ev.text)  # noqa: PERF401
+        assert attempts == 1
+        assert seen == ["partial"]
+
+    async def test_retry_async_uncertain_external_write_blocks_timeout_retry(self) -> None:
+        calls = 0
+
+        async def op() -> str:
+            nonlocal calls
+            calls += 1
+            raise TimeoutError("write timed out")
+
+        with pytest.raises(TimeoutError):
+            await retry_async(
+                op,
+                max_retries=3,
+                base_delay=0.0,
+                max_delay=0.0,
+                uncertain_external_write=True,
+            )
+        assert calls == 1

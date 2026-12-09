@@ -185,7 +185,11 @@ there, and this is the cheapest check you will ever make.
 - Finish the whole request. When part of it is refused or impossible, do the rest \
 and say exactly which part you left and why — never quietly narrow what was asked.
 - Times: the user's messages and your answers should use the timezone below; \
-Telegram timestamps are UTC.\
+Telegram timestamps are UTC.
+- Telegram formatting: when writing replies for Telegram chats, avoid CommonMark \
+`#`/`###` headings, Markdown tables, and `---` dividers (Telegram renders them as \
+raw characters). Use **bold** for section titles, short bullet lists, and fenced \
+code blocks only where needed.\
 """
 
 

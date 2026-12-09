@@ -39,9 +39,15 @@ from tgagent.llm.base import (
     negotiate_messages,
     system_blocks,
 )
-from tgagent.llm.retry import retry_async
+from tgagent.llm.retry import (
+    extract_retry_after,
+    is_transient_api_error,
+    retry_async,
+    retry_stream_async,
+)
 from tgagent.llm.tokens import estimate_text_tokens
 from tgagent.observability.logging import get_logger
+from tgagent.observability.redaction import redact_text
 
 log = get_logger(__name__)
 
@@ -128,20 +134,32 @@ class AnthropicProvider:
         params: GenerationParams | None = None,
     ) -> AsyncIterator[StreamEvent]:
         request = self._build_request(system, messages, tools, params)
-        try:
-            async with self._client.messages.stream(**request) as stream:
-                async for event in stream:
-                    parsed = self._parse_stream_event(event)
-                    if parsed is not None:
-                        yield parsed
-                final = await stream.get_final_message()
-        except Exception as exc:
-            raise self._translate_error(exc) from exc
 
-        completion = self._to_completion(final)
-        for call in completion.tool_calls:
-            yield StreamEvent(kind="tool_call", tool_call=call)
-        yield StreamEvent(kind="done", completion=completion)
+        async def open_stream() -> AsyncIterator[StreamEvent]:
+            try:
+                async with self._client.messages.stream(**request) as stream:
+                    async for event in stream:
+                        parsed = self._parse_stream_event(event)
+                        if parsed is not None:
+                            yield parsed
+                    final = await stream.get_final_message()
+            except Exception as exc:
+                raise self._translate_error(exc) from exc
+
+            completion = self._to_completion(final)
+            for call in completion.tool_calls:
+                yield StreamEvent(kind="tool_call", tool_call=call)
+            yield StreamEvent(kind="done", completion=completion)
+
+        async for event in retry_stream_async(
+            open_stream,
+            is_content=lambda ev: ev.kind in ("text", "thinking", "tool_call"),
+            max_retries=self._settings.max_retries,
+            base_delay=self._settings.retry_base_delay,
+            max_delay=self._settings.retry_max_delay,
+            description=f"anthropic.messages.stream({self.model})",
+        ):
+            yield event
 
     def estimate_tokens(self, text: str) -> int:
         return estimate_text_tokens(text)
@@ -339,13 +357,18 @@ class AnthropicProvider:
         if isinstance(exc, LLMError):
             return exc
         if isinstance(exc, a.RateLimitError):
-            retry_after = _retry_after_header(exc)
-            return LLMTransientError(f"Rate limited by Anthropic: {exc}", retry_after=retry_after)
+            return LLMTransientError(
+                redact_text(f"Rate limited by Anthropic: {exc}"),
+                retry_after=extract_retry_after(exc),
+            )
         if isinstance(exc, (a.APIConnectionError, a.APITimeoutError)):
-            return LLMTransientError(f"Anthropic connection problem: {exc}")
+            return LLMTransientError(redact_text(f"Anthropic connection problem: {exc}"))
         if isinstance(exc, a.APIStatusError):
-            if exc.status_code >= 500:
-                return LLMTransientError(f"Anthropic server error {exc.status_code}: {exc}")
+            if exc.status_code >= 500 or exc.status_code == 429:
+                return LLMTransientError(
+                    redact_text(f"Anthropic server error {exc.status_code}: {exc}"),
+                    retry_after=extract_retry_after(exc),
+                )
             if isinstance(exc, a.AuthenticationError):
                 return LLMConfigError(
                     "Anthropic rejected the credentials. Set TGAGENT_LLM__API_KEY "
@@ -356,22 +379,18 @@ class AnthropicProvider:
                 # That is a configuration mistake rather than a failure to reach
                 # anything, and naming the model is what makes it fixable.
                 return LLMConfigError(
-                    f"Anthropic does not serve the model {self.model!r}. Set "
-                    f"TGAGENT_LLM__MODEL to a current model id. It said: {exc}"
+                    redact_text(
+                        f"Anthropic does not serve the model {self.model!r}. Set "
+                        f"TGAGENT_LLM__MODEL to a current model id. It said: {exc}"
+                    )
                 )
-            return LLMError(f"Anthropic request rejected ({exc.status_code}): {exc}")
-        return LLMError(f"Anthropic request failed: {exc}")
-
-
-def _retry_after_header(exc: Any) -> float | None:
-    response = getattr(exc, "response", None)
-    headers = getattr(response, "headers", None)
-    if not headers:
-        return None
-    try:
-        return float(headers.get("retry-after"))
-    except (TypeError, ValueError):
-        return None
+            return LLMError(redact_text(f"Anthropic request rejected ({exc.status_code}): {exc}"))
+        if isinstance(exc, a.APIError) and is_transient_api_error(exc):
+            return LLMTransientError(
+                redact_text(f"Anthropic stream/overload error: {exc}"),
+                retry_after=extract_retry_after(exc),
+            )
+        return LLMError(redact_text(f"Anthropic request failed: {exc}"))
 
 
 # ------------------------------------------------------------------ caching ---

@@ -49,6 +49,11 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from tgagent.config.settings import AutoReplySettings
+from tgagent.interfaces.telegram_format import (
+    format_telegram_html,
+    truncate_telegram_html,
+    utf16_len,
+)
 from tgagent.observability.logging import get_logger
 from tgagent.security.trust import UntrustedContent, wrap_untrusted
 from tgagent.storage.base import WatchRepository
@@ -289,15 +294,14 @@ class AutoReplyWatcher:
             return None
 
         prefix = self._settings.prefix
-        room = max(1, limit - len(prefix))
-        if len(text) > room:
+        formatted = format_telegram_html(prefix + text)
+        if utf16_len(formatted) > limit:
             # One message, not a wall: an autoreply that runs to four messages is
             # a bug in the instruction, and truncating says so more clearly than
             # sending all of it.
-            cut = text.rfind(" ", 0, room - 1)
-            text = text[: cut if cut > room // 2 else room - 1].rstrip() + "…"
+            formatted = truncate_telegram_html(formatted, limit)
             log.warning("autoreply.reply_truncated", limit=limit)
-        return prefix + text
+        return formatted
 
     def build_prompt(self, watch: ChatWatch, incoming: IncomingMessage) -> str:
         """What the run is told.

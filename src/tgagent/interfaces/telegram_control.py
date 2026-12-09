@@ -77,7 +77,7 @@ from typing import Any
 from tgagent.agent.events import AgentEvent, EventKind, RunResult
 from tgagent.agent.runtime import AgentRuntime
 from tgagent.config.settings import TelegramControlSettings
-from tgagent.errors import TgAgentError
+from tgagent.errors import LLMTransientError, TgAgentError
 from tgagent.interfaces.admin import RuntimeAdmin
 from tgagent.interfaces.admin_i18n import (
     DEFAULT_ADMIN_LOCALE,
@@ -92,7 +92,9 @@ from tgagent.interfaces.autoreply import (
     describe_watch,
 )
 from tgagent.interfaces.help_text import build_help
+from tgagent.interfaces.telegram_format import format_telegram_html, split_telegram_html
 from tgagent.observability.logging import get_logger
+from tgagent.observability.redaction import redact_text
 from tgagent.risk import RiskTier
 from tgagent.security.confirm import (
     CallbackConfirmation,
@@ -480,7 +482,8 @@ class _StatusMessage:
     async def finish(self, text: str) -> None:
         """Put *text* where the status was, however that has to happen."""
         await self.close()
-        chunks = _chunk(text, self._writer.limit)
+        formatted = format_telegram_html(text)
+        chunks = split_telegram_html(formatted, limit=self._writer.limit)
         if not await self._write(chunks[0]):
             # No status message to edit — either it was never sent or the chat
             # refused the edit. The answer is what matters, so send it plainly.
@@ -836,11 +839,24 @@ class TelegramControlBridge:
             with contextlib.suppress(Exception):
                 await status.finish(self._msg("control_cancelled"))
             raise
+        except LLMTransientError as exc:
+            log.error(
+                "control.run_failed_transient",
+                chat=source.chat_id,
+                error=redact_text(str(exc)),
+            )
+            with contextlib.suppress(Exception):
+                await status.finish(
+                    self._msg(
+                        "control_llm_transient_error",
+                        error=redact_text(exc.user_message),
+                    )
+                )
         # The operator gets told what broke; the bridge keeps listening.
         except Exception as exc:
             log.error("control.run_failed", chat=source.chat_id, error=str(exc), exc_info=True)
             with contextlib.suppress(Exception):
-                await status.finish(self._msg("control_run_failed", error=exc))
+                await status.finish(self._msg("control_run_failed", error=redact_text(str(exc))))
         finally:
             with contextlib.suppress(Exception):
                 await status.close()
@@ -1531,7 +1547,10 @@ class TelegramControlBridge:
     async def _reply(self, source: CommandSource, text: str) -> None:
         """Deliver text to the chat, split across Telegram's length limit."""
         reply_to = self._reply_target(source)
-        for index, chunk in enumerate(_chunk(text, self._settings.max_reply_chars)):
+        formatted = format_telegram_html(text)
+        for index, chunk in enumerate(
+            split_telegram_html(formatted, limit=self._settings.max_reply_chars)
+        ):
             await self._send(source, chunk, reply_to=reply_to if index == 0 else None)
 
     def _reply_target(self, source: CommandSource) -> int | None:
@@ -1545,6 +1564,7 @@ class TelegramControlBridge:
         *,
         reply_to: int | None,
         audit_write: bool = True,
+        parse_mode: str | None = "html",
     ) -> list[int]:
         """Send one message and remember its id. Returns the ids it was given.
 
@@ -1554,9 +1574,10 @@ class TelegramControlBridge:
         an ``EXTERNALLY_VISIBLE`` write needing confirmation — and the
         confirmation would be delivered by the very call being confirmed.
         """
-        sent = await self._manager.client.send_message(
-            source.destination, text, reply_to=reply_to, link_preview=False
-        )
+        kwargs: dict[str, Any] = {"reply_to": reply_to, "link_preview": False}
+        if parse_mode is not None:
+            kwargs["parse_mode"] = parse_mode
+        sent = await self._manager.client.send_message(source.destination, text, **kwargs)
         ids = _sent_ids(sent)
         # Remembered so the bridge's own output can never be read back as a
         # command — the status message is as much a command-shaped risk as any
@@ -1614,7 +1635,13 @@ class TelegramControlBridge:
         if editor is None:
             return False
         try:
-            await editor(source.destination, message=message_id, text=text, link_preview=False)
+            await editor(
+                source.destination,
+                message=message_id,
+                text=text,
+                link_preview=False,
+                parse_mode="html",
+            )
             await self._write_audit(
                 AuditEntry(
                     run_id=f"control:{source.chat_id}",

@@ -25,6 +25,7 @@ export interface Messages {
   cancelButton: string;
   localeSwitchLabel: string;
   themeSwitchLabel: string;
+  themeAmoled: string;
   themeDark: string;
   themeLight: string;
   signOut: string;
@@ -132,6 +133,7 @@ export const MESSAGES: Record<AdminLocale, Messages> = {
     cancelButton: "Отмена",
     localeSwitchLabel: "Переключить язык интерфейса",
     themeSwitchLabel: "Переключить тему оформления",
+    themeAmoled: "AMOLED",
     themeDark: "Тёмная",
     themeLight: "Светлая",
     signOut: "Выйти",
@@ -239,6 +241,7 @@ export const MESSAGES: Record<AdminLocale, Messages> = {
     cancelButton: "Cancel",
     localeSwitchLabel: "Switch interface language",
     themeSwitchLabel: "Switch color theme",
+    themeAmoled: "AMOLED",
     themeDark: "Dark",
     themeLight: "Light",
     signOut: "Sign out",

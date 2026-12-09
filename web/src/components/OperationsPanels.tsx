@@ -1,3 +1,4 @@
+import { Bot, Shield } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import type { Messages } from "../i18n/messages";
 import type { AccountItem, AdminLocale, JobItem, SettingsSnapshot } from "../types/api";
@@ -74,9 +75,15 @@ export function OperationsPanels({
     <>
       <section className="panel" aria-labelledby="accounts-heading">
         <div className="panel-header">
-          <h2 id="accounts-heading" className="panel-title">
-            {t.accountsTitle}
-          </h2>
+          <div className="panel-title-wrap">
+            <span className="nav-icon-badge" aria-hidden="true">
+              <Bot size={15} />
+            </span>
+            <h2 id="accounts-heading" className="panel-title">
+              {t.accountsTitle}
+            </h2>
+          </div>
+          <Shield size={15} className="muted" aria-hidden="true" />
         </div>
         {accounts.length === 0 ? (
           <p className="muted">{t.emptyItems}</p>

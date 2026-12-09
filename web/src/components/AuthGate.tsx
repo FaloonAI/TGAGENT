@@ -1,3 +1,4 @@
+import { KeyRound, Shield } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import type { AuthCredentials } from "../api/client";
 import type { Messages } from "../i18n/messages";
@@ -25,9 +26,17 @@ export function AuthGate({ t, errorText, onConnect }: AuthGateProps) {
   return (
     <main id="main-content" className="main-content">
       <section className="panel auth-card" aria-labelledby="auth-heading">
-        <h2 id="auth-heading" className="panel-title">
-          {t.authTitle}
-        </h2>
+        <div className="panel-header">
+          <div className="panel-title-wrap">
+            <span className="nav-icon-badge" aria-hidden="true">
+              <KeyRound size={15} />
+            </span>
+            <h2 id="auth-heading" className="panel-title">
+              {t.authTitle}
+            </h2>
+          </div>
+          <Shield size={16} className="muted" aria-hidden="true" />
+        </div>
         <p className="muted">{t.authDescription}</p>
         {errorText ? (
           <div className="alert alert-danger" role="alert">

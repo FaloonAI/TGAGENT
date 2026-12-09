@@ -1,5 +1,5 @@
 export type AdminLocale = "ru" | "en";
-export type ThemeMode = "dark" | "light";
+export type ThemeMode = "dark" | "amoled" | "light";
 export type NavSection =
   | "overview"
   | "chat"

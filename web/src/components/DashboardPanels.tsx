@@ -1,3 +1,4 @@
+import { Activity, Coins, ShieldCheck, UserCheck } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import type { Messages } from "../i18n/messages";
 import type { AdminLocale, DashboardSnapshot, NavSection } from "../types/api";
@@ -62,30 +63,55 @@ export function DashboardPanels({
       <>
         <div className="metrics-grid">
           <div className="metric-card">
-            <div className="metric-label">{t.approvalsTitle}</div>
+            <div className="metric-header">
+              <div className="metric-label">{t.approvalsTitle}</div>
+              <span className="nav-icon-badge" aria-hidden="true">
+                <ShieldCheck size={14} />
+              </span>
+            </div>
             <div className="metric-value">{pendingApprovals}</div>
           </div>
           <div className="metric-card">
-            <div className="metric-label">{t.consentsTitle}</div>
+            <div className="metric-header">
+              <div className="metric-label">{t.consentsTitle}</div>
+              <span className="nav-icon-badge" aria-hidden="true">
+                <UserCheck size={14} />
+              </span>
+            </div>
             <div className="metric-value">{activeConsents}</div>
           </div>
           <div className="metric-card">
-            <div className="metric-label">{t.budgetsTokens}</div>
+            <div className="metric-header">
+              <div className="metric-label">{t.budgetsTokens}</div>
+              <span className="nav-icon-badge" aria-hidden="true">
+                <Coins size={14} />
+              </span>
+            </div>
             <div className="metric-value">
               {tokensUsed} / {tokensLimit}
             </div>
           </div>
           <div className="metric-card">
-            <div className="metric-label">{t.actorRole}</div>
+            <div className="metric-header">
+              <div className="metric-label">{t.actorRole}</div>
+              <span className="nav-icon-badge" aria-hidden="true">
+                <Activity size={14} />
+              </span>
+            </div>
             <div className="metric-value mono">{snapshot.status.actor.role}</div>
           </div>
         </div>
 
         <section className="panel" aria-labelledby="health-heading">
           <div className="panel-header">
-            <h2 id="health-heading" className="panel-title">
-              {t.healthComponentsTitle}
-            </h2>
+            <div className="panel-title-wrap">
+              <span className="nav-icon-badge" aria-hidden="true">
+                <Activity size={15} />
+              </span>
+              <h2 id="health-heading" className="panel-title">
+                {t.healthComponentsTitle}
+              </h2>
+            </div>
           </div>
           {components.length === 0 ? (
             <p className="muted">{snapshot.status.message}</p>

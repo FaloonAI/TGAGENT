@@ -1,4 +1,21 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  Activity,
+  Bell,
+  Bot,
+  Database,
+  Globe,
+  LogOut,
+  MessageSquare,
+  Moon,
+  OctagonAlert,
+  RefreshCw,
+  Settings,
+  ShieldCheck,
+  Smartphone,
+  Sun,
+  Users,
+} from "lucide-react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { AdminApiClient, ApiClientError, type AuthCredentials } from "./api/client";
 import { AuthGate } from "./components/AuthGate";
 import { ChatWorkspace } from "./components/ChatWorkspace";
@@ -106,14 +123,20 @@ export function App({
         ? { label: t.stateLive, cls: "badge-live", desc: t.connectionOnlineLabel }
         : { label: t.stateOffline, cls: "badge-warn", desc: t.connectionOnlineLabel };
 
-  const navItems: Array<{ id: NavSection; label: string }> = [
-    { id: "overview", label: t.navOverview },
-    { id: "chat", label: t.navChat },
-    { id: "governance", label: t.navGovernance },
-    { id: "operations", label: t.navOperations },
-    { id: "profiles", label: t.navProfiles },
-    { id: "subscriptions", label: t.navSubscriptions },
-    { id: "memory", label: t.navMemory },
+  const navItems: Array<{ id: NavSection; label: string; icon: ReactNode }> = [
+    { id: "overview", label: t.navOverview, icon: <Activity size={15} aria-hidden="true" /> },
+    { id: "chat", label: t.navChat, icon: <MessageSquare size={15} aria-hidden="true" /> },
+    { id: "governance", label: t.navGovernance, icon: <ShieldCheck size={15} aria-hidden="true" /> },
+    { id: "operations", label: t.navOperations, icon: <Settings size={15} aria-hidden="true" /> },
+    { id: "profiles", label: t.navProfiles, icon: <Users size={15} aria-hidden="true" /> },
+    { id: "subscriptions", label: t.navSubscriptions, icon: <Bell size={15} aria-hidden="true" /> },
+    { id: "memory", label: t.navMemory, icon: <Database size={15} aria-hidden="true" /> },
+  ];
+
+  const themeOptions: Array<{ id: ThemeMode; label: string; icon: ReactNode }> = [
+    { id: "amoled", label: t.themeAmoled, icon: <Smartphone size={13} aria-hidden="true" /> },
+    { id: "dark", label: t.themeDark, icon: <Moon size={13} aria-hidden="true" /> },
+    { id: "light", label: t.themeLight, icon: <Sun size={13} aria-hidden="true" /> },
   ];
 
   return (
@@ -124,6 +147,9 @@ export function App({
 
       <header className="topbar">
         <div className="topbar-brand">
+          <div className="brand-mark" aria-hidden="true">
+            <Bot size={18} />
+          </div>
           <div>
             <h1 className="topbar-title">{t.appTitle}</h1>
             <div className="topbar-subtitle">{t.appSubtitle}</div>
@@ -160,17 +186,24 @@ export function App({
             aria-label={t.localeSwitchLabel}
             onClick={() => setLocale((prev) => (prev === "ru" ? "en" : "ru"))}
           >
+            <Globe size={14} aria-hidden="true" />
             {locale === "ru" ? "EN" : "RU"}
           </button>
 
-          <button
-            type="button"
-            className="btn"
-            aria-label={t.themeSwitchLabel}
-            onClick={() => setTheme((prev) => (prev === "dark" ? "light" : "dark"))}
-          >
-            {theme === "dark" ? t.themeLight : t.themeDark}
-          </button>
+          <div className="theme-segmented" role="group" aria-label={t.themeSwitchLabel}>
+            {themeOptions.map((option) => (
+              <button
+                key={option.id}
+                type="button"
+                className="theme-option"
+                aria-pressed={theme === option.id}
+                onClick={() => setTheme(option.id)}
+              >
+                {option.icon}
+                {option.label}
+              </button>
+            ))}
+          </div>
 
           {auth ? (
             <>
@@ -180,6 +213,7 @@ export function App({
                 disabled={loading}
                 onClick={() => void refresh(auth, locale)}
               >
+                <RefreshCw size={14} aria-hidden="true" />
                 {t.refresh}
               </button>
               <button
@@ -187,6 +221,7 @@ export function App({
                 className="btn btn-danger"
                 onClick={() => setConfirmStop(true)}
               >
+                <OctagonAlert size={14} aria-hidden="true" />
                 {t.emergencyStop}
               </button>
               <button
@@ -198,6 +233,7 @@ export function App({
                   setErrorText(null);
                 }}
               >
+                <LogOut size={14} aria-hidden="true" />
                 {t.signOut}
               </button>
             </>
@@ -229,7 +265,8 @@ export function App({
                 aria-current={section === item.id ? "page" : undefined}
                 onClick={() => setSection(item.id)}
               >
-                {item.label}
+                <span className="nav-icon-badge">{item.icon}</span>
+                <span>{item.label}</span>
               </button>
             ))}
           </nav>

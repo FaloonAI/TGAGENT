@@ -543,4 +543,27 @@ describe("B16 Web UI", () => {
     expect(window.localStorage?.length ?? 0).toBe(0);
     expect(window.sessionStorage?.length ?? 0).toBe(0);
   });
+
+  it("switches between AMOLED, Dark, and Light themes", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    expect(document.documentElement.getAttribute("data-theme")).toBe("dark");
+    const amoledBtn = screen.getByRole("button", { name: "AMOLED" });
+    const darkBtn = screen.getByRole("button", { name: "Тёмная" });
+    const lightBtn = screen.getByRole("button", { name: "Светлая" });
+
+    expect(darkBtn).toHaveAttribute("aria-pressed", "true");
+    await user.click(amoledBtn);
+    expect(document.documentElement.getAttribute("data-theme")).toBe("amoled");
+    expect(amoledBtn).toHaveAttribute("aria-pressed", "true");
+
+    await user.click(lightBtn);
+    expect(document.documentElement.getAttribute("data-theme")).toBe("light");
+    expect(lightBtn).toHaveAttribute("aria-pressed", "true");
+
+    await user.click(darkBtn);
+    expect(document.documentElement.getAttribute("data-theme")).toBe("dark");
+    expect(darkBtn).toHaveAttribute("aria-pressed", "true");
+  });
 });

@@ -14,7 +14,8 @@ FROM node:22-slim AS web-builder
 WORKDIR /web
 COPY web/package.json web/package-lock.json ./
 RUN npm ci
-COPY web/ ./
+COPY web/index.html web/tsconfig.json web/vite.config.ts ./
+COPY web/src/ ./src/
 RUN npm run build
 
 # ─────────────────────────────────────────────── builder ────────────────────

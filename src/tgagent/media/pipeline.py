@@ -19,14 +19,13 @@ Design guarantees:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import tempfile
 import uuid
 from collections.abc import Coroutine
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol, TypeVar, runtime_checkable
-
-_T = TypeVar("_T")
 
 from tgagent.config.settings import MediaSettings
 from tgagent.errors import (
@@ -39,6 +38,8 @@ from tgagent.errors import (
 from tgagent.security.consent import ConsentStore, Scope
 from tgagent.security.injection import ScanResult, scan
 from tgagent.security.trust import UntrustedContent, wrap_untrusted
+
+_T = TypeVar("_T")
 
 DEFAULT_AI_DISCLOSURE = "AI-generated audio (synthetic speech; not a real human recording)"
 
@@ -298,9 +299,7 @@ class MediaPipeline:
         self._video = video_processor
         self._semaphore = asyncio.Semaphore(self._settings.media_max_concurrency)
 
-    def _require_consent(
-        self, scope: Scope, *, purpose: str, reason: str, method: str
-    ) -> None:
+    def _require_consent(self, scope: Scope, *, purpose: str, reason: str, method: str) -> None:
         if self._consent_store is None:
             raise PermissionDenied(
                 f"{reason}: consent store is not configured.",
@@ -336,22 +335,16 @@ class MediaPipeline:
 
     @staticmethod
     def _cleanup_staged(path: Path, temp_dir: Path | None) -> None:
-        try:
+        with contextlib.suppress(OSError):
             if path.exists():
                 path.unlink()
-        except OSError:
-            pass
         if temp_dir is not None:
-            try:
+            with contextlib.suppress(OSError):
                 temp_dir.rmdir()
-            except OSError:
-                pass
         elif path.parent.name == ".pipeline_tmp":
-            try:
+            with contextlib.suppress(OSError):
                 if not any(path.parent.iterdir()):
                     path.parent.rmdir()
-            except OSError:
-                pass
 
     async def _run_bounded(self, coro: Coroutine[Any, Any, _T]) -> _T:
         async with self._semaphore:
@@ -422,9 +415,7 @@ class MediaPipeline:
             self._cleanup_staged(staged_path, temp_dir)
 
         text = str(raw_text)
-        fenced, scan_res = _fence_untrusted(
-            text, source=f"media:stt:{scope.chat_id or 'unknown'}"
-        )
+        fenced, scan_res = _fence_untrusted(text, source=f"media:stt:{scope.chat_id or 'unknown'}")
         return TranscriptResult(
             raw_text=text,
             fenced_text=fenced,
@@ -533,9 +524,7 @@ class MediaPipeline:
             self._cleanup_staged(staged_path, temp_dir)
 
         text = str(raw_text)[: self._settings.max_extracted_chars]
-        fenced, scan_res = _fence_untrusted(
-            text, source=f"media:ocr:{scope.chat_id or 'unknown'}"
-        )
+        fenced, scan_res = _fence_untrusted(text, source=f"media:ocr:{scope.chat_id or 'unknown'}")
         return OCRResult(
             raw_text=text,
             fenced_text=fenced,

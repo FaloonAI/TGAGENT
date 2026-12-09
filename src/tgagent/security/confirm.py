@@ -14,12 +14,46 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Any, Protocol, runtime_checkable
 
 from tgagent.observability.logging import get_logger
 from tgagent.risk import RiskTier
 
 log = get_logger(__name__)
+
+
+@dataclass(slots=True, frozen=True)
+class ApprovalBinding:
+    """Cryptographic/structural binding of an approval to operation parameters."""
+
+    method_key: str
+    argument_digest: str
+    actor_id: str | None = None
+    target: str | None = None
+    expires_at: datetime | None = None
+
+    def matches(
+        self,
+        *,
+        method_key: str,
+        argument_digest: str,
+        actor_id: str | None,
+        target: str | None,
+        now: datetime | None = None,
+    ) -> tuple[bool, str]:
+        current = now or datetime.now(UTC)
+        if self.expires_at is not None and current >= self.expires_at:
+            return False, "Approval binding has expired."
+        if self.method_key != method_key:
+            return False, "Approval binding method mismatch."
+        if self.argument_digest != argument_digest:
+            return False, "Approval binding argument digest mismatch."
+        if self.actor_id is not None and actor_id != self.actor_id:
+            return False, "Approval binding actor mismatch."
+        if self.target is not None and target != self.target:
+            return False, "Approval binding target mismatch."
+        return True, "Approval binding verified."
 
 
 @dataclass(slots=True, frozen=True)
@@ -32,6 +66,9 @@ class ConfirmationRequest:
     target: str | None = None
     arguments: dict[str, Any] = field(default_factory=dict)
     reason: str = ""
+    argument_digest: str = ""
+    actor_id: str | None = None
+    ttl_seconds: float | None = None
 
     def render(self) -> str:
         lines = [f"Operation : {self.method}", f"Risk      : {self.risk.value}"]
@@ -50,6 +87,8 @@ class ConfirmationOutcome:
     reason: str = ""
     #: True when the user chose "yes to everything like this for this run".
     remember: bool = False
+    #: Optional parameter/actor/TTL binding for the approval.
+    binding: ApprovalBinding | None = None
 
 
 @runtime_checkable

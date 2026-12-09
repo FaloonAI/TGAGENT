@@ -19,6 +19,7 @@ from tgagent.llm.base import (
     Completion,
     GenerationParams,
     Message,
+    ProviderCapabilities,
     Role,
     StopReason,
     StreamEvent,
@@ -27,6 +28,7 @@ from tgagent.llm.base import (
     ToolCallPart,
     ToolSpec,
     Usage,
+    negotiate_messages,
     system_text,
 )
 from tgagent.llm.tokens import estimate_text_tokens
@@ -57,9 +59,13 @@ class FakeProvider:
         model: str = "fake-model",
         context_window: int = 100_000,
         default_text: str = "Done.",
+        capabilities: ProviderCapabilities | None = None,
+        allow_text_fallback: bool = False,
     ) -> None:
         self.model = model
         self.context_window = context_window
+        self.capabilities = capabilities or ProviderCapabilities(vision=True, documents=True)
+        self._allow_text_fallback = allow_text_fallback
         self._script: list[ScriptEntry] = list(script or [])
         self._default_text = default_text
         self.requests: list[RecordedRequest] = []
@@ -89,9 +95,14 @@ class FakeProvider:
         tools: Sequence[ToolSpec] = (),
         params: GenerationParams | None = None,
     ) -> Completion:
+        negotiated = negotiate_messages(
+            messages,
+            self.capabilities,
+            allow_text_fallback=self._allow_text_fallback,
+        )
         request = RecordedRequest(
             system=system_text(system),
-            messages=list(messages),
+            messages=negotiated,
             tools=list(tools),
             params=params,
         )

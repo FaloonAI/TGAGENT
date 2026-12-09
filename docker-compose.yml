@@ -16,20 +16,25 @@ services:
     container_name: tgagent
     restart: unless-stopped
 
-    env_file: .env
+    user: "10001:10001"
+    env_file:
+      - path: .env
+        required: false
     environment:
       TGAGENT_DATA_DIR: /data
       TGAGENT_LOGGING__FORMAT: json
-      # Inside a container the container *is* the isolation boundary; the
-      # docker backend would need a socket mount, which would be a far larger
-      # hole than it closes.
-      TGAGENT_SANDBOX__BACKEND: subprocess
+      # Untrusted code execution is disabled by default inside the app container
+      # because /data holds credentials and no Docker socket is mounted.
+      TGAGENT_SANDBOX__BACKEND: disabled
+      # Uncomment with the policy.yaml mount below when supplying an external policy:
+      # TGAGENT_PERMISSIONS__POLICY_FILE: /etc/tgagent/policy.yaml
 
     volumes:
       # Session file, database, and downloads. Treat this like a key store.
       - tgagent-data:/data
       # Optional: a permission policy maintained outside the image.
-      - ./policy.yaml:/etc/tgagent/policy.yaml:ro
+      # Create ./policy.yaml first so Docker does not create an empty directory:
+      # - ./policy.yaml:/etc/tgagent/policy.yaml:ro
 
     # Defence in depth around the agent process itself.
     read_only: true
@@ -53,7 +58,7 @@ services:
         max-file: "5"
 
     healthcheck:
-      test: ["CMD", "tgagent", "version"]
+      test: ["CMD", "tgagent", "healthcheck"]
       interval: 60s
       timeout: 10s
       retries: 3

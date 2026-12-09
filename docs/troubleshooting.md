@@ -308,6 +308,23 @@ Two processes sharing one `TGAGENT_DATA_DIR`. Give each its own.
 
 `tgagent config show` prints the resolved paths.
 
+### `AccountLockError: Session lock already held`
+
+Another `tgagent` process already owns the OS file lock (`AccountSessionLock`) for that `--account` profile. Wait for it to exit or pass `--account <distinct_id>` with its own session path.
+
+### `TGAGENT_SESSION_ENC` fails to decrypt at startup or container boot
+
+`TGAGENT_SESSION_ENC` always fails closed when `MasterKeyStore` is missing, unreadable, or holds a different master key. Provide the matching master key / passphrase or restore from an encrypted backup (`tgagent restore`), see [upgrading & R11 recovery](upgrading.md).
+
+### PostgreSQL backend error on Windows (`ProactorEventLoop`)
+
+`psycopg` async connections require `SelectorEventLoop` on Windows. Use the `tgagent` CLI entry points (which select `SelectorEventLoop` automatically when `storage.backend="postgres"`) or `asyncio.Runner(loop_factory=asyncio.SelectorEventLoop)` in custom scripts.
+
+### Admin API returns `403` (`CSRF_REQUIRED`) or refuses remote bind
+
+- Cookie-authenticated mutations (`POST`/`PATCH`/`DELETE`) require an `X-CSRF-Token` header matching the active admin session.
+- Binding `AdminAPIConfig.host` outside loopback (`127.0.0.1`/`::1`) requires both `allow_remote=True` and `tls_enabled=True`; wildcard CORS `*` is always rejected.
+
 ---
 
 ## Performance

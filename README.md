@@ -11,7 +11,7 @@ use. You talk to it in plain language, from Telegram itself.
 [![CI](https://github.com/AmiRCandy/tgagent/actions/workflows/ci.yml/badge.svg)](https://github.com/AmiRCandy/tgagent/actions/workflows/ci.yml)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue?logo=python&logoColor=white)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
-[![Tests](https://img.shields.io/badge/tests-767%20offline-brightgreen)](docs/testing.md)
+[![Tests](https://img.shields.io/badge/tests-917%20offline-brightgreen)](docs/testing.md)
 [![Typed](https://img.shields.io/badge/mypy-strict-blue)](pyproject.toml)
 
 [Quick start](#quick-start) · [Features](#what-it-can-do) ·
@@ -520,6 +520,20 @@ OpenAI-compatible endpoints cache prefixes themselves and need no asking.
 Check it against your own traffic with `usage.cache_read_input_tokens`; if that
 is zero across repeated commands, something in the prefix is moving.
 
+### Offline benchmark baseline (`1.0.0rc1`)
+
+Measured offline on Windows 11 (`AMD64`, 12 logical CPUs, 31.9 GiB RAM, Python `3.12.16`, SQLite WAL, `FakeProvider` & `DeterministicFakeEmbeddingProvider`):
+
+| Workload | Measured |
+|---|---|
+| `SQLiteStorage` V1–V9 init | `48.79 ms` |
+| Bulk write (500 messages + 200 facts) | `159.35 ms` |
+| Hybrid RAG retrieval (50 queries) | `16.0 ms` median (`20.39 ms` p95) |
+| CAS task claims (50 due tasks) | `31.58 ms` |
+| Offline `AgentRuntime` turn (50 runs) | `3.53 ms` median (`4.02 ms` p95) |
+| Cold CLI startup (`tgagent version`, 5 runs) | `1275.7 ms` median |
+| Benchmark peak RSS / Web UI `dist` | `54.6 MiB` / `252,258 bytes` |
+
 ## Configuration
 
 Everything lives in `.env` or real environment variables, prefixed `TGAGENT_`,
@@ -610,7 +624,7 @@ root in `app.py` constructs anything.
 ```bash
 pip install -e ".[dev]"
 
-pytest                       # 767 tests, all offline — no account, no API key
+pytest                       # 917 offline tests (no account, no API key required)
 pytest -m "not slow"
 ruff check . && ruff format --check .
 mypy
@@ -629,7 +643,7 @@ account or a paid key. The doubles live in `tests/fakes.py` and the fixtures in
 | **Features** | [Scheduling](docs/scheduling.md) · [Answering for you](docs/autoreply.md) · [Plugins](docs/plugins.md) · [Memory](docs/memory.md) |
 | **Understand** | [Architecture](docs/architecture.md) · [Agent runtime](docs/agent-runtime.md) · [Tool architecture](docs/tool-architecture.md) · [Telegram integration](docs/telegram-integration.md) |
 | **Security** | [Security model](docs/security.md) · [Threat model](docs/threat-model.md) · [Prompt injection](docs/prompt-injection.md) · [Sandboxing](docs/sandboxing.md) · [Privacy](docs/privacy.md) |
-| **Operate** | [Deployment](docs/deployment.md) · [Troubleshooting](docs/troubleshooting.md) |
+| **Operate** | [Deployment](docs/deployment.md) · [Upgrading & R11 Recovery](docs/upgrading.md) · [Troubleshooting](docs/troubleshooting.md) |
 | **Develop** | [Testing](docs/testing.md) · [CI/CD](docs/ci-cd.md) · [Decisions](docs/decisions/) |
 
 ## FAQ
@@ -685,12 +699,9 @@ are answered without the model, so they work when the model is the problem.
 </details>
 
 <details>
-<summary><b>Can two people share one agent?</b></summary>
+<summary><b>Can two accounts or operators share one deployment?</b></summary>
 
-One account, yes — `control.allowed_senders` lets somebody else issue commands,
-though it grants them your account. Multiple *accounts* in one process is not
-supported: the session, the database, and the policy are all single-account
-today.
+Yes. `control.allowed_senders` and Web/Admin API RBAC (`owner` / `operator` / `viewer`) support delegating control, and `1.0.0rc1` supports isolated multi-account profiles via `--account <id>` with per-account data directories, `AccountSessionLock` OS locks, isolated `PermissionEngine` budgets, and fail-closed pause/resume controls (`tgagent accounts`).
 </details>
 
 <details>
@@ -704,9 +715,10 @@ anything it does you can also do by hand.
 ## Requirements
 
 Python 3.11+, a Telegram account, and an LLM provider key. Runs on Linux, macOS,
-and Windows; deploys to systemd or Docker. About 150 MB of RAM idle, so a 1 GB
-VPS is plenty. No database server, no message queue, and no external services
-beyond your model provider — all state is one SQLite file.
+and Windows; deploys to systemd or Docker, and defaults to Russian admin
+localization (`admin.locale: ru`, with `en` opt-in). SQLite is the default store
+with zero external database dependencies, while optional `[postgres]` and
+`[pgvector]` extras add PostgreSQL multi-backend storage (`tgagent storage export|import|rollback`).
 
 ## License
 

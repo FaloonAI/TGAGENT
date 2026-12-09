@@ -8,6 +8,7 @@ a personal account or an API key.
 from __future__ import annotations
 
 import asyncio
+import socket
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 from typing import Any
@@ -29,6 +30,69 @@ def anyio_backend() -> str:
     return "asyncio"
 
 
+def _is_loopback_host(host: Any) -> bool:
+    if host is None or host == "":
+        return True
+    if isinstance(host, bytes):
+        host = host.decode("ascii", errors="ignore")
+    if not isinstance(host, str):
+        return False
+    return host.lower() in {"localhost", "127.0.0.1", "::1"}
+
+
+@pytest.fixture(autouse=True)
+def _block_external_network(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Forbid external network connections and DNS lookups across the test suite."""
+    orig_getaddrinfo = socket.getaddrinfo
+    orig_create_connection = socket.create_connection
+    orig_connect = socket.socket.connect
+    orig_connect_ex = socket.socket.connect_ex
+    unix_family = getattr(socket, "AF_UNIX", -1)
+
+    def guarded_getaddrinfo(
+        host: Any,
+        port: Any,
+        family: int = 0,
+        type: int = 0,
+        proto: int = 0,
+        flags: int = 0,
+    ) -> Any:
+        if not _is_loopback_host(host):
+            raise RuntimeError(f"External network access is forbidden in tests: {host!r}")
+        return orig_getaddrinfo(host, port, family, type, proto, flags)
+
+    def guarded_create_connection(
+        address: tuple[Any, Any],
+        timeout: float | None = None,
+        source_address: tuple[str, int] | None = None,
+    ) -> socket.socket:
+        host = address[0]
+        if not _is_loopback_host(host):
+            raise RuntimeError(f"External network access is forbidden in tests: {host!r}")
+        if timeout is None:
+            return orig_create_connection(address, source_address=source_address)
+        return orig_create_connection(address, timeout=timeout, source_address=source_address)
+
+    def guarded_connect(self: socket.socket, address: Any) -> Any:
+        if self.family != unix_family and isinstance(address, tuple) and address:
+            host = address[0]
+            if not _is_loopback_host(host):
+                raise RuntimeError(f"External network access is forbidden in tests: {host!r}")
+        return orig_connect(self, address)
+
+    def guarded_connect_ex(self: socket.socket, address: Any) -> int:
+        if self.family != unix_family and isinstance(address, tuple) and address:
+            host = address[0]
+            if not _is_loopback_host(host):
+                raise RuntimeError(f"External network access is forbidden in tests: {host!r}")
+        return orig_connect_ex(self, address)
+
+    monkeypatch.setattr(socket, "getaddrinfo", guarded_getaddrinfo)
+    monkeypatch.setattr(socket, "create_connection", guarded_create_connection)
+    monkeypatch.setattr(socket.socket, "connect", guarded_connect)
+    monkeypatch.setattr(socket.socket, "connect_ex", guarded_connect_ex)
+
+
 @pytest.fixture
 def settings(tmp_path: Path) -> Settings:
     """Settings pointed entirely at a temporary directory."""
@@ -36,7 +100,8 @@ def settings(tmp_path: Path) -> Settings:
         data_dir=tmp_path,
         telegram={"api_id": 12345, "api_hash": "0" * 32, "phone": "+15551234567"},
         llm={"provider": "fake", "model": "fake-model", "stream": False},
-        sandbox={"backend": "subprocess", "timeout": 20.0},
+        sandbox={"backend": "subprocess", "allow_subprocess": True, "timeout": 20.0},
+        features={"code_execution": True},
         # Tests assert on deterministic behaviour, so throttling is off.
         permissions={"min_seconds_between_writes": 0.0},
     )

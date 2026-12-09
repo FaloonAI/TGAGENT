@@ -20,8 +20,11 @@ from tgagent.config.settings import LLMSettings
 from tgagent.errors import LLMConfigError, LLMError, LLMTransientError
 from tgagent.llm.base import (
     Completion,
+    DocumentPart,
     GenerationParams,
+    ImagePart,
     Message,
+    ProviderCapabilities,
     Role,
     StopReason,
     StreamEvent,
@@ -31,6 +34,7 @@ from tgagent.llm.base import (
     ToolResultPart,
     ToolSpec,
     Usage,
+    negotiate_messages,
     system_text,
 )
 from tgagent.llm.retry import retry_async
@@ -67,6 +71,7 @@ class OpenAICompatibleProvider:
         self._settings = settings
         self.model = settings.model
         self.context_window = settings.context_window
+        self.capabilities = ProviderCapabilities(vision=True, documents=True)
 
         kwargs: dict[str, Any] = {"timeout": settings.timeout, "max_retries": 0}
         if settings.api_key is not None:
@@ -191,6 +196,7 @@ class OpenAICompatibleProvider:
         params: GenerationParams | None,
     ) -> dict[str, Any]:
         p = params or GenerationParams(max_output_tokens=self._settings.max_output_tokens)
+        validated = negotiate_messages(messages, self.capabilities, allow_text_fallback=False)
 
         wire: list[dict[str, Any]] = []
         # One message, blocks joined: these endpoints cache prefixes themselves and
@@ -198,7 +204,7 @@ class OpenAICompatibleProvider:
         # *order* still matters, since their automatic caching is a prefix match too.
         if text := system_text(system):
             wire.append({"role": "system", "content": text})
-        for message in messages:
+        for message in validated:
             wire.extend(self._encode_message(message))
 
         request: dict[str, Any] = {
@@ -247,11 +253,16 @@ class OpenAICompatibleProvider:
                 for r in results
             ]
 
+        images = [p for p in message.content if isinstance(p, ImagePart)]
+        docs = [p for p in message.content if isinstance(p, DocumentPart)]
         text = "".join(p.text for p in message.content if isinstance(p, TextPart))
         calls = [p for p in message.content if isinstance(p, ToolCallPart)]
 
         if message.role is Role.ASSISTANT:
-            out: dict[str, Any] = {"role": "assistant", "content": text or None}
+            combined_text = "\n\n".join(
+                chunk for chunk in [text, *(d.as_prompt_text() for d in docs)] if chunk
+            )
+            out: dict[str, Any] = {"role": "assistant", "content": combined_text or None}
             if calls:
                 out["tool_calls"] = [
                     {
@@ -263,7 +274,30 @@ class OpenAICompatibleProvider:
                 ]
             return [out]
 
-        return [{"role": message.role.value, "content": text or " "}]
+        if images:
+            blocks: list[dict[str, Any]] = []
+            for part in message.content:
+                if isinstance(part, TextPart) and part.text:
+                    blocks.append({"type": "text", "text": part.text})
+                elif isinstance(part, ImagePart):
+                    blocks.append(
+                        {
+                            "type": "image_url",
+                            "image_url": {
+                                "url": f"data:{part.mime_type};base64,{part.data_base64}"
+                            },
+                        }
+                    )
+                elif isinstance(part, DocumentPart):
+                    blocks.append({"type": "text", "text": part.as_prompt_text()})
+            return [
+                {"role": message.role.value, "content": blocks or [{"type": "text", "text": " "}]}
+            ]
+
+        combined = "\n\n".join(
+            chunk for chunk in [text, *(d.as_prompt_text() for d in docs)] if chunk
+        )
+        return [{"role": message.role.value, "content": combined or " "}]
 
     def _to_completion(self, raw: Any) -> Completion:
         choice = (getattr(raw, "choices", None) or [None])[0]

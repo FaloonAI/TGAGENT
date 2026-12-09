@@ -86,6 +86,18 @@ class EntityResolutionError(TelegramError):
     user_message = "Could not resolve that chat or user."
 
 
+class AccountLockError(TelegramError):
+    """Another process already holds an exclusive lock on the account session."""
+
+    user_message = "That Telegram account session is already locked by another process."
+
+
+class AccountPausedError(TelegramError):
+    """An operation was blocked because the target account is paused (R12)."""
+
+    user_message = "That account is currently paused."
+
+
 # --------------------------------------------------------------- security ---
 class SecurityError(TgAgentError):
     """Base for security-layer refusals."""
@@ -186,6 +198,12 @@ class ContextOverflowError(LLMError):
     user_message = "The conversation is too large for this model's context window."
 
 
+class UnsupportedCapabilityError(LLMError):
+    """The selected provider/model does not support a required message capability."""
+
+    user_message = "The configured model does not support this content type."
+
+
 # ------------------------------------------------------------------ tools ---
 class ToolError(TgAgentError):
     """A tool failed in a way the model should see and can react to."""
@@ -255,3 +273,10 @@ class MediaTypeRejected(MediaError):
     """The file's MIME type is not on the allow-list."""
 
     user_message = "That file type is not allowed by the current configuration."
+
+
+# --------------------------------------------------------------- security ---
+class CryptoError(TgAgentError):
+    """Encryption, decryption, key loading, or integrity check failed."""
+
+    user_message = "Cryptographic verification or key loading failed."

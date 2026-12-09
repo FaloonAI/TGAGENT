@@ -12,6 +12,9 @@
 sessions/
 **/sessions/
 *.session_string
+*.session.enc
+*.tgenc
+*.recovery
 
 .env
 .env.*

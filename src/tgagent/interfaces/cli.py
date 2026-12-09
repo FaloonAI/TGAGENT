@@ -11,8 +11,13 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import os
+import selectors
+import signal
 import sys
+from contextvars import ContextVar
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Annotated, Any
 
 import typer
@@ -25,9 +30,15 @@ from rich.table import Table
 from tgagent.__about__ import __version__
 from tgagent.agent.events import AgentEvent, EventKind
 from tgagent.app import Application
-from tgagent.config.settings import Settings, load_settings
+from tgagent.config.settings import Settings, load_settings, normalize_account_id
 from tgagent.errors import TgAgentError
 from tgagent.interfaces.admin import RuntimeAdmin
+from tgagent.interfaces.admin_i18n import (
+    DEFAULT_ADMIN_LOCALE,
+    AdminLocale,
+    localize,
+    normalize_admin_locale,
+)
 from tgagent.interfaces.autoreply import (
     STOPPED_BY_OPERATOR,
     AutoReplyWatcher,
@@ -63,8 +74,42 @@ autoreply_app = typer.Typer(
 app.add_typer(tasks_app, name="tasks")
 app.add_typer(config_app, name="config")
 plugins_app = typer.Typer(help="Extra tools: install, inspect, switch off.", no_args_is_help=True)
+accounts_app = typer.Typer(help="Manage isolated Telegram account profiles.", no_args_is_help=True)
+storage_app = typer.Typer(
+    help="Export, import, and roll back storage snapshots.", no_args_is_help=True
+)
 app.add_typer(autoreply_app, name="autoreply")
 app.add_typer(plugins_app, name="plugins")
+app.add_typer(accounts_app, name="accounts")
+app.add_typer(storage_app, name="storage")
+
+
+_ACTIVE_ACCOUNT_VAR: ContextVar[str | None] = ContextVar("_ACTIVE_ACCOUNT_VAR", default=None)
+
+
+def _load_cli_settings() -> Settings:
+    account = _ACTIVE_ACCOUNT_VAR.get()
+    if account is not None:
+        return load_settings(active_account=account)
+    return load_settings()
+
+
+@app.callback()
+def _main_options(
+    ctx: typer.Context,
+    account: Annotated[
+        str | None,
+        typer.Option(
+            "--account",
+            envvar="TGAGENT_ACTIVE_ACCOUNT",
+            help="Select isolated account profile.",
+        ),
+    ] = None,
+) -> None:
+    """Global options applied before any subcommand."""
+    token = _ACTIVE_ACCOUNT_VAR.set(normalize_account_id(account) if account is not None else None)
+    ctx.call_on_close(lambda: _ACTIVE_ACCOUNT_VAR.reset(token))
+
 
 _RISK_STYLE = {
     RiskTier.READ_ONLY: "green",
@@ -88,6 +133,19 @@ def _build_watcher(application: Application, settings: Settings) -> AutoReplyWat
     return AutoReplyWatcher(application.storage.watches, settings.autoreply)
 
 
+def _cli_locale(settings: Settings | None = None) -> AdminLocale:
+    """Resolve the active CLI admin locale (`ru` default, `en` opt-in)."""
+    if settings is not None:
+        return normalize_admin_locale(settings.admin.locale)
+    raw = os.environ.get("TGAGENT_ADMIN__LOCALE")
+    if raw:
+        try:
+            return normalize_admin_locale(raw)
+        except ValueError:
+            return DEFAULT_ADMIN_LOCALE
+    return DEFAULT_ADMIN_LOCALE
+
+
 def _build_admin(application: Application, settings: Settings) -> RuntimeAdmin:
     """The policy and model surface the owner drives from a chat.
 
@@ -97,24 +155,36 @@ def _build_admin(application: Application, settings: Settings) -> RuntimeAdmin:
     return RuntimeAdmin(
         settings,
         application.permissions,
+        locale=settings.admin.locale,
         on_llm_changed=application.reload_llm,
         on_plugins_changed=application.reload_plugins,
     )
 
 
-def _run(coro: Any) -> Any:
+def _run(coro: Any, *, locale: AdminLocale | None = None, use_selector_loop: bool = False) -> Any:
     """Run a coroutine, turning project errors into clean CLI failures."""
+    loc = locale if locale is not None else _cli_locale()
     try:
+        if sys.platform == "win32" and (
+            use_selector_loop
+            or os.environ.get("TGAGENT_STORAGE__BACKEND", "").strip().lower() == "postgres"
+        ):
+            with asyncio.Runner(
+                loop_factory=lambda: asyncio.SelectorEventLoop(selectors.SelectSelector())
+            ) as runner:
+                return runner.run(coro)
         return asyncio.run(coro)
     except KeyboardInterrupt:
-        err_console.print("\n[yellow]Interrupted.[/yellow]")
+        err_console.print(f"\n{localize('cli_cancelled', loc)}")
         raise typer.Exit(130) from None
     except TgAgentError as exc:
-        err_console.print(f"[red]Error:[/red] {exc.user_message}")
+        err_console.print(localize("cli_error_prefix", loc, message=exc.user_message))
         raise typer.Exit(1) from None
 
 
-async def _ask_on_terminal(request: ConfirmationRequest) -> ConfirmationOutcome:
+async def _ask_on_terminal(
+    request: ConfirmationRequest, *, locale: AdminLocale = DEFAULT_ADMIN_LOCALE
+) -> ConfirmationOutcome:
     """Prompt for confirmation without blocking the event loop."""
     style = _RISK_STYLE.get(request.risk, "yellow")
 
@@ -122,28 +192,36 @@ async def _ask_on_terminal(request: ConfirmationRequest) -> ConfirmationOutcome:
         console.print(
             Panel(
                 request.render(),
-                title=f"[{style}]Confirmation required[/{style}]",
+                title=f"[{style}]{localize('cli_confirm_title', locale)}[/{style}]",
                 border_style=style,
             )
         )
-        approved = Confirm.ask("Allow this operation?", default=False)
+        approved = Confirm.ask(localize("cli_confirm_allow", locale), default=False)
         if not approved:
-            return ConfirmationOutcome(approved=False, reason="Declined at the prompt.")
+            return ConfirmationOutcome(
+                approved=False, reason=localize("cli_confirm_declined", locale)
+            )
         remember = False
         if request.risk is not RiskTier.DESTRUCTIVE:
             remember = Confirm.ask(
-                f"Allow further {request.method} calls for the rest of this run?",
+                localize("cli_confirm_remember", locale, method=request.method),
                 default=False,
             )
         return ConfirmationOutcome(
-            approved=True, reason="Approved at the prompt.", remember=remember
+            approved=True,
+            reason=localize("cli_confirm_approved", locale),
+            remember=remember,
         )
 
     return await asyncio.to_thread(prompt)
 
 
 def _terminal_confirmations(settings: Settings) -> CallbackConfirmation:
-    return CallbackConfirmation(_ask_on_terminal, timeout=settings.permissions.confirmation_timeout)
+    loc = _cli_locale(settings)
+    return CallbackConfirmation(
+        lambda request: _ask_on_terminal(request, locale=loc),
+        timeout=settings.permissions.confirmation_timeout,
+    )
 
 
 class _Renderer:
@@ -197,6 +275,7 @@ def login(
 
     async def main() -> None:
         settings = load_settings()
+        loc = _cli_locale(settings)
         settings.require_telegram()
         settings.ensure_directories()
 
@@ -204,10 +283,10 @@ def login(
         flow = LoginFlow(
             manager,
             phone=phone or settings.telegram.phone,
-            request_phone=lambda: asyncio.to_thread(Prompt.ask, "Phone number (e.g. +15551234567)"),
-            request_code=lambda: asyncio.to_thread(Prompt.ask, "Login code from Telegram"),
+            request_phone=lambda: asyncio.to_thread(Prompt.ask, localize("cli_login_phone", loc)),
+            request_code=lambda: asyncio.to_thread(Prompt.ask, localize("cli_login_code", loc)),
             request_password=lambda: asyncio.to_thread(
-                Prompt.ask, "Two-factor password", password=True
+                Prompt.ask, localize("cli_login_password", loc), password=True
             ),
         )
         try:
@@ -216,17 +295,14 @@ def login(
             await manager.stop()
 
         if result.was_already_authorized:
-            console.print("[green]Already signed in.[/green]")
+            console.print(localize("cli_login_already", loc))
         else:
-            console.print("[green]Signed in successfully.[/green]")
+            console.print(localize("cli_login_success", loc))
         console.print(f"  Account : {result.first_name or ''} (id {result.user_id})")
         if result.username:
             console.print(f"  Username: @{result.username}")
         console.print(f"  Session : {result.session_path}")
-        console.print(
-            "\n[dim]The session file is an authenticated credential. It is "
-            "git-ignored; keep it that way.[/dim]"
-        )
+        console.print(localize("cli_login_session_note", loc))
 
     _run(main())
 
@@ -237,14 +313,13 @@ def logout() -> None:
 
     async def main() -> None:
         settings = load_settings()
+        loc = _cli_locale(settings)
         settings.require_telegram()
         manager = TelegramClientManager(settings.telegram, settings.session_path)
         flow = LoginFlow(manager, phone=settings.telegram.phone)
         revoked = await flow.logout()
         console.print(
-            "[green]Signed out; the session was revoked on Telegram.[/green]"
-            if revoked
-            else "[yellow]No active session; local files removed.[/yellow]"
+            localize("cli_logout_revoked", loc) if revoked else localize("cli_logout_local", loc)
         )
 
     _run(main())
@@ -255,11 +330,15 @@ def whoami() -> None:
     """Show which account is signed in."""
 
     async def main() -> None:
-        application = Application(load_settings())
+        settings = load_settings()
+        loc = _cli_locale(settings)
+        application = Application(settings)
         try:
             await application.start(connect_telegram=True)
             account = application.account or {}
-            console.print(f"[green]Signed in as[/green] {account.get('first_name', '')}".rstrip())
+            console.print(
+                localize("cli_whoami_signed_in", loc, name=account.get("first_name", "")).rstrip()
+            )
             for key in ("id", "username", "phone", "premium"):
                 if key in account:
                     console.print(f"  {key}: {account[key]}")
@@ -299,7 +378,7 @@ def run(
 
         confirmations = AutoApproveConfirmation() if yes else _terminal_confirmations(settings)
         if yes:
-            console.print("[yellow]--yes: confirmations are auto-approved for this run.[/yellow]")
+            console.print(localize("cli_yes_warning", _cli_locale(settings)))
 
         application = Application(settings, confirmations=confirmations)
         try:
@@ -327,6 +406,7 @@ def chat(
 
     async def main() -> None:
         settings = load_settings()
+        loc = _cli_locale(settings)
         application = Application(settings, confirmations=_terminal_confirmations(settings))
         try:
             await application.start(connect_telegram=True)
@@ -336,11 +416,15 @@ def chat(
             account = application.account or {}
             console.print(
                 Panel(
-                    f"tgagent {__version__} · account {account.get('username') or account.get('id')}"
-                    f" · {len(application.registry)} tools · sandbox: "
-                    f"{application.sandbox.name if application.sandbox else 'none'}\n"
-                    f"Type your request. Ctrl-C cancels a run, Ctrl-D exits.",
-                    title="Interactive session",
+                    localize(
+                        "cli_chat_banner",
+                        loc,
+                        version=__version__,
+                        account=account.get("username") or account.get("id"),
+                        tools=len(application.registry),
+                        sandbox=application.sandbox.name if application.sandbox else "none",
+                    ),
+                    title=localize("cli_chat_title", loc),
                     border_style="cyan",
                 )
             )
@@ -349,7 +433,7 @@ def chat(
                 try:
                     prompt = await asyncio.to_thread(Prompt.ask, "\n[bold cyan]you[/bold cyan]")
                 except (EOFError, KeyboardInterrupt):
-                    console.print("\n[dim]Goodbye.[/dim]")
+                    console.print(localize("cli_chat_goodbye", loc))
                     return
 
                 if not prompt.strip():
@@ -375,7 +459,7 @@ def chat(
                     task.cancel()
                     with contextlib.suppress(asyncio.CancelledError):
                         await task
-                    console.print("[yellow]Cancelled.[/yellow]")
+                    console.print(localize("cli_cancelled", loc))
                     continue
 
                 conversation_id = result.conversation_id
@@ -431,13 +515,20 @@ def listen(
             scheduler_running=lambda: (
                 application.scheduler is not None and application.scheduler.running
             ),
+            permissions=application.permissions,
+            scheduler=lambda: application.scheduler,
+            locale=settings.admin.locale,
         )
         application.use_confirmations(bridge.confirmations)
 
+        ready_path = _readiness_path(settings)
+        stop = asyncio.Event()
+        _install_stop_signals(asyncio.get_running_loop(), stop)
         failed = False
         try:
             await application.start(connect_telegram=True, start_scheduler=scheduler)
             await bridge.start()
+            _write_readiness(ready_path)
             account = application.account or {}
             enabled_tasks = len(await application.storage.tasks.list_all(enabled_only=True))
             console.print(
@@ -480,9 +571,10 @@ def listen(
             # process must end so a supervisor can replace it.
             stopped = asyncio.create_task(bridge.wait_closed())
             broken = asyncio.create_task(application.telegram.failed.wait())
+            signaled = asyncio.create_task(stop.wait())
             with contextlib.suppress(KeyboardInterrupt):
-                await asyncio.wait({stopped, broken}, return_when=asyncio.FIRST_COMPLETED)
-            for task in (stopped, broken):
+                await asyncio.wait({stopped, broken, signaled}, return_when=asyncio.FIRST_COMPLETED)
+            for task in (stopped, broken, signaled):
                 task.cancel()
             if broken.done() and not broken.cancelled():
                 err_console.print(
@@ -491,6 +583,7 @@ def listen(
                 )
                 failed = True
         finally:
+            _remove_readiness(ready_path)
             console.print("[dim]Shutting down…[/dim]")
             await bridge.stop()
             await application.stop()
@@ -530,14 +623,19 @@ def serve(
                 scheduler_running=lambda: (
                     application.scheduler is not None and application.scheduler.running
                 ),
+                locale=settings.admin.locale,
             )
             application.use_confirmations(bridge.confirmations)
 
+        ready_path = _readiness_path(settings)
         stop = asyncio.Event()
+        _install_stop_signals(asyncio.get_running_loop(), stop)
+        failed = False
         try:
             await application.start(connect_telegram=True, start_scheduler=True)
             if bridge is not None:
                 await bridge.start()
+            _write_readiness(ready_path)
             enabled = await application.storage.tasks.list_all(enabled_only=True)
             console.print(
                 f"[green]Scheduler running[/green] with {len(enabled)} enabled task(s). "
@@ -550,13 +648,30 @@ def serve(
                 )
             if verbose:
                 _print_tasks(enabled)
+            waiters: set[asyncio.Task[Any]] = {asyncio.create_task(stop.wait())}
+            broken_task: asyncio.Task[Any] | None = None
+            if bridge is not None:
+                broken_task = asyncio.create_task(application.telegram.failed.wait())
+                waiters.add(asyncio.create_task(bridge.wait_closed()))
+                waiters.add(broken_task)
             with contextlib.suppress(KeyboardInterrupt):
-                await stop.wait()
+                await asyncio.wait(waiters, return_when=asyncio.FIRST_COMPLETED)
+            for task in waiters:
+                task.cancel()
+            if broken_task is not None and broken_task.done() and not broken_task.cancelled():
+                err_console.print(
+                    "[red]The Telegram connection could not be recovered.[/red] Exiting so "
+                    "the service manager restarts a working one."
+                )
+                failed = True
         finally:
+            _remove_readiness(ready_path)
             console.print("[dim]Shutting down…[/dim]")
             if bridge is not None:
                 await bridge.stop()
             await application.stop()
+        if failed:
+            raise typer.Exit(1)
 
     _run(main())
 
@@ -577,21 +692,19 @@ def autoreply_list(
 
     async def main() -> None:
         settings = load_settings()
+        loc = _cli_locale(settings)
         application = Application(settings)
         try:
             await application.start(connect_telegram=False)
             watches = await application.storage.watches.list_all(enabled_only=not all_watches)
             if not settings.autoreply.enabled:
-                console.print(
-                    "[yellow]Automatic replies are switched off[/yellow] "
-                    "(`TGAGENT_AUTOREPLY__ENABLED=true` turns them on).\n"
-                )
+                console.print(localize("cli_autoreply_disabled", loc))
             if not watches:
-                console.print("[dim]No chats are being answered automatically.[/dim]")
+                console.print(localize("cli_autoreply_empty", loc))
                 return
 
             now = datetime.now(UTC)
-            table = Table(title="Answering automatically")
+            table = Table(title=localize("cli_autoreply_table_title", loc))
             for column in ("Chat", "Replies", "Ends in", "Active", "Instruction"):
                 table.add_column(column)
             for watch in watches:
@@ -628,33 +741,37 @@ def autoreply_stop(
     """
 
     async def main() -> None:
-        application = Application(load_settings())
+        settings = load_settings()
+        loc = _cli_locale(settings)
+        application = Application(settings)
         try:
             await application.start(connect_telegram=False)
             repository = application.storage.watches
             if chat is None:
                 stopped = await repository.disable_all(reason=STOPPED_BY_OPERATOR)
-                console.print(f"[green]Stopped[/green] {stopped} watch(es).")
+                console.print(localize("cli_autoreply_stopped_all", loc, count=stopped))
                 return
 
             try:
                 chat_id = int(chat)
             except ValueError:
-                err_console.print(
-                    "[red]Give the numeric chat id[/red] — `tgagent autoreply list` shows it."
-                )
+                err_console.print(localize("cli_autoreply_bad_chat_id", loc))
                 raise typer.Exit(2) from None
 
             watch = await repository.for_chat(chat_id)
             if watch is None:
-                console.print(f"[dim]Chat {chat_id} is not being answered automatically.[/dim]")
+                console.print(localize("cli_autoreply_not_found", loc, chat_id=chat_id))
                 return
             watch.enabled = False
             watch.stopped_because = STOPPED_BY_OPERATOR
             await repository.update(watch)
             console.print(
-                f"[green]Stopped[/green] answering {watch.chat_title or chat_id} "
-                f"after {watch.reply_count} repl(ies)."
+                localize(
+                    "cli_autoreply_stopped_one",
+                    loc,
+                    target=watch.chat_title or chat_id,
+                    count=watch.reply_count,
+                )
             )
         finally:
             await application.stop()
@@ -671,12 +788,13 @@ def plugins_list() -> None:
         from tgagent.plugins import load_plugins
 
         settings = load_settings()
+        loc = _cli_locale(settings)
         _tools, report = load_plugins(settings)
         if not report:
-            console.print("[dim]No plugins available.[/dim]")
+            console.print(localize("cli_plugins_empty", loc))
             return
 
-        table = Table(title="Plugins")
+        table = Table(title=localize("cli_plugins_table_title", loc))
         for column in ("Name", "Version", "Source", "Status", "Tools"):
             table.add_column(column)
         for entry in report:
@@ -695,10 +813,7 @@ def plugins_list() -> None:
                 ", ".join(tool.name for tool in entry.tools) or ", ".join(manifest.tools),
             )
         console.print(table)
-        console.print(
-            "[dim]A plugin runs inside the agent with your account's access. "
-            "See docs/plugins.md.[/dim]"
-        )
+        console.print(localize("cli_plugins_trust_note", loc))
 
     _run(main())
 
@@ -714,13 +829,14 @@ def plugins_add(
         from tgagent.plugins import PluginState, install
 
         settings = load_settings()
+        loc = _cli_locale(settings)
+        if not settings.plugins.allow_install:
+            console.print(localize("cli_plugins_install_disabled", loc))
+            raise typer.Exit(1)
         settings.ensure_directories()
-        console.print(
-            "[yellow]This fetches code that will run inside the agent, with the same "
-            "access to your account and keys as the agent itself.[/yellow]"
-        )
-        if not Confirm.ask(f"Install {url}?", default=False):
-            console.print("[dim]Left alone.[/dim]")
+        console.print(localize("cli_plugins_install_warning", loc))
+        if not Confirm.ask(localize("cli_plugins_install_prompt", loc, url=url), default=False):
+            console.print(localize("cli_plugins_left_alone", loc))
             return
 
         outcome = await install(
@@ -729,13 +845,19 @@ def plugins_add(
             trusted_hosts=settings.plugins.trusted_hosts,
             max_installed=settings.plugins.max_installed,
             ref=ref or "",
+            allow_install=settings.plugins.allow_install,
         )
         console.print(
-            f"[green]Installed[/green] {outcome.manifest.name} {outcome.manifest.version} "
-            f"(commit {outcome.record.ref[:12] or 'unknown'})"
+            localize(
+                "cli_plugins_installed",
+                loc,
+                name=outcome.manifest.name,
+                version=outcome.manifest.version,
+                ref=outcome.record.ref[:12] or "unknown",
+            )
         )
         console.print(f"[dim]{outcome.manifest.description}[/dim]")
-        console.print("Restart the listener, or run `agent plugin list` in a chat, to use it.")
+        console.print(localize("cli_plugins_enable_hint", loc, name=outcome.manifest.name))
 
     _run(main())
 
@@ -750,14 +872,12 @@ def plugins_remove(
         from tgagent.plugins import PluginState, remove
 
         settings = load_settings()
+        loc = _cli_locale(settings)
         state = PluginState(settings.data_dir)
         if remove(name, state=state):
-            console.print(f"[green]Removed[/green] {name} and deleted its files.")
+            console.print(localize("cli_plugins_removed", loc, name=name))
         else:
-            console.print(
-                f"[green]Switched off[/green] {name} — it ships with tgagent, so there "
-                f"is nothing to delete."
-            )
+            console.print(localize("cli_plugins_builtin_off", loc, name=name))
 
     _run(main())
 
@@ -773,10 +893,11 @@ def plugins_toggle(
         from tgagent.plugins import PluginState, ensure_record
 
         settings = load_settings()
+        loc = _cli_locale(settings)
         state = PluginState(settings.data_dir)
         ensure_record(state, name, settings=settings)
         state.set_enabled(name, on)
-        console.print(f"[green]{name}[/green] is now {'on' if on else 'off'}.")
+        console.print(localize("cli_plugins_toggled", loc, name=name, state="on" if on else "off"))
 
     _run(main())
 
@@ -794,10 +915,11 @@ def plugins_set(
         from tgagent.plugins import PluginState, ensure_record
 
         settings = load_settings()
+        loc = _cli_locale(settings)
         state = PluginState(settings.data_dir)
         ensure_record(state, name, settings=settings)
         state.set_config(name, {key: _coerce(value)})
-        console.print(f"[green]{name}[/green]: {key} set.")
+        console.print(localize("cli_plugins_config_set", loc, name=name, key=key))
 
     _run(main())
 
@@ -808,10 +930,12 @@ def tasks_list() -> None:
     """List scheduled tasks."""
 
     async def main() -> None:
-        application = Application(load_settings())
+        settings = load_settings()
+        loc = _cli_locale(settings)
+        application = Application(settings)
         try:
             await application.start(connect_telegram=False)
-            _print_tasks(await application.storage.tasks.list_all())
+            _print_tasks(await application.storage.tasks.list_all(), locale=loc)
         finally:
             await application.stop()
 
@@ -830,7 +954,7 @@ def tasks_add(
     """Create a scheduled task."""
     provided = [x for x in (cron, every, once) if x is not None]
     if len(provided) != 1:
-        err_console.print("[red]Provide exactly one of --cron, --every, or --once.[/red]")
+        err_console.print(localize("cli_tasks_trigger_conflict", _cli_locale()))
         raise typer.Exit(2)
 
     async def main() -> None:
@@ -845,11 +969,13 @@ def tasks_add(
 
         validate_schedule(kind, expression, timezone)
 
-        application = Application(load_settings())
+        settings = load_settings()
+        loc = _cli_locale(settings)
+        application = Application(settings)
         try:
             await application.start(connect_telegram=False)
             if await application.storage.tasks.get_by_name(name):
-                err_console.print(f"[red]A task named {name!r} already exists.[/red]")
+                err_console.print(localize("cli_tasks_duplicate", loc, name=name))
                 raise typer.Exit(1)
 
             now = datetime.now(UTC)
@@ -950,14 +1076,15 @@ def config_check() -> None:
 
     async def main() -> None:
         settings = load_settings()
-        table = Table(title="Configuration check", show_lines=False)
-        table.add_column("Check")
-        table.add_column("Status")
-        table.add_column("Detail")
+        loc = _cli_locale(settings)
+        table = Table(title=localize("cli_config_check_title", loc), show_lines=False)
+        table.add_column(localize("cli_config_col_check", loc))
+        table.add_column(localize("cli_config_col_status", loc))
+        table.add_column(localize("cli_config_col_detail", loc))
 
         ok = "[green]ok[/green]"
-        bad = "[red]missing[/red]"
-        warn = "[yellow]warning[/yellow]"
+        bad = localize("cli_config_status_missing", loc)
+        warn = localize("cli_config_status_warning", loc)
 
         configured = settings.telegram.is_configured()
         table.add_row(
@@ -1008,6 +1135,7 @@ def config_policy(
 ) -> None:
     """Show the permission policy, or explain one method's classification."""
     settings = load_settings()
+    loc = _cli_locale(settings)
     from tgagent.config.policy import resolve_permissions
 
     permissions = resolve_permissions(settings.permissions)
@@ -1031,10 +1159,12 @@ def config_policy(
             lines.append(f"Override : yes — {governed}")
         else:
             lines.append("Override : no (risk-tier default)")
-        console.print(Panel("\n".join(lines), title="Policy explanation"))
+        console.print(
+            Panel("\n".join(lines), title=localize("cli_config_policy_explain_title", loc))
+        )
         return
 
-    table = Table(title="Permission policy")
+    table = Table(title=localize("cli_config_policy_title", loc))
     table.add_column("Risk tier")
     table.add_column("Default decision")
     for tier in RiskTier:
@@ -1086,14 +1216,16 @@ def audit(
     """Show recent security-relevant operations."""
 
     async def main() -> None:
-        application = Application(load_settings())
+        settings = load_settings()
+        loc = _cli_locale(settings)
+        application = Application(settings)
         try:
             await application.start(connect_telegram=False)
             entries = await application.storage.audit.list_recent(run_id=run_id, limit=limit)
             if not entries:
-                console.print("[dim]No audit entries yet.[/dim]")
+                console.print(localize("cli_audit_empty", loc))
                 return
-            table = Table(title="Audit log")
+            table = Table(title=localize("cli_audit_title", loc))
             for column in ("When", "Method", "Risk", "Decision", "Target", "Origin", "OK", "Flag"):
                 table.add_column(column)
             for entry in entries:
@@ -1128,7 +1260,7 @@ def sandbox_check() -> None:
         from tgagent.sandbox.base import ExecutionRequest
 
         settings = load_settings()
-        runner = create_sandbox(settings.sandbox, allow_unsafe=True)
+        runner = create_sandbox(settings.sandbox, allow_unsafe=True, allow_subprocess=True)
         console.print(Panel(runner.describe_isolation(), title=f"Backend: {runner.name}"))
 
         async def deny(method: str, _arguments: dict[str, Any]) -> Any:
@@ -1156,9 +1288,153 @@ def sandbox_check() -> None:
 
 
 @app.command()
+def healthcheck() -> None:
+    """Verify the running serve/listen process is initialized and alive."""
+    settings = load_settings()
+    loc = _cli_locale(settings)
+    ready_path = _readiness_path(settings)
+    if not ready_path.is_file():
+        err_console.print(localize("cli_health_not_ready_missing", loc, path=ready_path))
+        raise typer.Exit(1)
+    try:
+        payload = json.loads(ready_path.read_text(encoding="utf-8"))
+        pid = payload.get("pid")
+        if not isinstance(pid, int) or pid <= 0:
+            raise ValueError("invalid pid in readiness marker")
+        os.kill(pid, 0)
+    except (OSError, ValueError, json.JSONDecodeError) as exc:
+        err_console.print(localize("cli_health_not_ready_error", loc, error=exc))
+        raise typer.Exit(1) from exc
+    console.print(f"ready (pid {pid})")
+
+
+@app.command()
 def version() -> None:
     """Print version information."""
     console.print(f"tgagent {__version__}")
+
+
+@app.command()
+def demo(
+    data_dir: Annotated[
+        Path | None,
+        typer.Option(
+            "--data-dir",
+            help="Directory for demo SQLite state (defaults to a temporary directory).",
+        ),
+    ] = None,
+) -> None:
+    """Run an offline demo with FakeProvider, SQLite roundtrip, and scheduler tick."""
+    import tempfile
+    from datetime import UTC, datetime, timedelta
+
+    from tgagent.agent.runtime import AgentRuntime, RuntimeDependencies
+    from tgagent.config.settings import (
+        LLMSettings,
+        PermissionSettings,
+        SandboxSettings,
+        SchedulerSettings,
+        Settings,
+        TelegramSettings,
+    )
+    from tgagent.llm.providers.fake import FakeProvider, text_completion, tool_call_completion
+    from tgagent.scheduler.scheduler import Scheduler
+    from tgagent.storage.sqlite import SQLiteStorage
+    from tgagent.tools import build_core_registry
+
+    async def main() -> None:
+        with tempfile.TemporaryDirectory(prefix="tgagent-demo-") as tmp_dir:
+            target_dir = data_dir if data_dir is not None else Path(tmp_dir)
+            settings = Settings(
+                data_dir=target_dir,
+                telegram=TelegramSettings(),
+                llm=LLMSettings(provider="fake", model="fake-demo", stream=False),
+                sandbox=SandboxSettings(backend="disabled", timeout=10.0),
+                permissions=PermissionSettings(min_seconds_between_writes=0.0),
+            )
+            settings.ensure_directories()
+
+            db_path = settings.storage.database_path or (target_dir / "tgagent.db")
+            storage = SQLiteStorage(db_path)
+            await storage.connect()
+            try:
+                provider = FakeProvider(
+                    [
+                        tool_call_completion(
+                            "memory_write",
+                            {
+                                "key": "demo.status",
+                                "value": "offline-ready",
+                                "category": "demo",
+                            },
+                        ),
+                        tool_call_completion(
+                            "schedule_create",
+                            {
+                                "name": "demo-heartbeat",
+                                "prompt": "Report offline demo status.",
+                                "kind": "interval",
+                                "expression": "60",
+                            },
+                        ),
+                        text_completion("Offline demo completed: memory saved and task scheduled."),
+                    ],
+                    model="fake-demo",
+                )
+
+                runtime = AgentRuntime(
+                    provider=provider,
+                    registry=build_core_registry(settings),
+                    settings=settings,
+                    dependencies=RuntimeDependencies(
+                        memory=storage.memory,
+                        tasks=storage.tasks,
+                        conversations=storage.conversations,
+                        scheduler_running=lambda: True,
+                    ),
+                )
+                result = await runtime.run(
+                    "Store demo status in memory and schedule a heartbeat task."
+                )
+
+                fact = await storage.memory.get("demo.status")
+                task = await storage.tasks.get_by_name("demo-heartbeat")
+                if fact is None or task is None:
+                    raise RuntimeError("Demo SQLite roundtrip failed to persist expected records.")
+
+                executed_tasks: list[str] = []
+
+                async def demo_runner(scheduled: Any) -> str:
+                    executed_tasks.append(scheduled.name)
+                    return f"Executed {scheduled.name}"
+
+                task.next_run_at = datetime.now(UTC) - timedelta(seconds=1)
+                await storage.tasks.update(task)
+
+                scheduler = Scheduler(
+                    storage.tasks,
+                    demo_runner,
+                    SchedulerSettings(enabled=True, tick_interval=0.1, misfire_grace=60.0),
+                )
+                fired = await scheduler.tick()
+                await asyncio.sleep(0.05)
+                await scheduler.stop(drain=True)
+
+                updated_task = await storage.tasks.get_by_name("demo-heartbeat")
+                run_count = updated_task.run_count if updated_task is not None else 0
+
+                console.print(f"[green]{result.answer}[/green]")
+                console.print(
+                    f"Steps: {result.steps} | Tool calls: {result.tool_calls} | "
+                    f"Memory(demo.status)={fact.value} | "
+                    f"Task(demo-heartbeat) fired={fired} run_count={run_count} "
+                    f"executed={executed_tasks}",
+                    markup=False,
+                )
+            finally:
+                await storage.close()
+
+    _run(main())
     console.print(f"python  {sys.version.split()[0]}")
     with contextlib.suppress(ImportError):
         import telethon
@@ -1167,6 +1443,31 @@ def version() -> None:
 
 
 # --------------------------------------------------------------- helpers ----
+def _readiness_path(settings: Settings) -> Path:
+    return settings.data_dir / "ready.json"
+
+
+def _write_readiness(path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {"pid": os.getpid(), "started_at": datetime.now(UTC).isoformat()}
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+
+def _remove_readiness(path: Path) -> None:
+    with contextlib.suppress(OSError):
+        path.unlink(missing_ok=True)
+
+
+def _install_stop_signals(loop: asyncio.AbstractEventLoop, stop: asyncio.Event) -> None:
+    """Ask the event loop to set *stop* on SIGTERM/SIGINT when supported."""
+    for sig_name in ("SIGTERM", "SIGINT"):
+        sig = getattr(signal, sig_name, None)
+        if sig is None:
+            continue
+        with contextlib.suppress(NotImplementedError, RuntimeError):
+            loop.add_signal_handler(sig, stop.set)
+
+
 def _print_result(result: Any, streamed: bool) -> None:
     if not streamed and result.answer:
         console.print()
@@ -1177,13 +1478,13 @@ def _print_result(result: Any, streamed: bool) -> None:
     console.print(f"[dim]conversation: {result.conversation_id}[/dim]")
 
 
-def _print_tasks(tasks: list[ScheduledTask]) -> None:
+def _print_tasks(tasks: list[ScheduledTask], *, locale: AdminLocale = DEFAULT_ADMIN_LOCALE) -> None:
     from tgagent.scheduler.triggers import describe_schedule
 
     if not tasks:
-        console.print("[dim]No scheduled tasks.[/dim]")
+        console.print(localize("cli_tasks_empty", locale))
         return
-    table = Table(title="Scheduled tasks")
+    table = Table(title=localize("cli_tasks_title", locale))
     for column in ("Name", "Schedule", "Enabled", "Next run", "Last status", "Runs", "Granted"):
         table.add_column(column)
     for task in tasks:
@@ -1216,8 +1517,367 @@ def _mask(payload: Any) -> Any:
     return payload
 
 
+@app.command()
+def backup(
+    output: Annotated[
+        Path,
+        typer.Option("--output", "-o", help="Путь к зашифрованному файлу резервной копии."),
+    ],
+    key_file: Annotated[
+        Path | None,
+        typer.Option(
+            "--key-file",
+            help="Путь к файлу мастер-ключа (иначе используется TGAGENT_MASTER_KEY / TGAGENT_MASTER_KEY_FILE).",
+        ),
+    ] = None,
+) -> None:
+    """Создать зашифрованную резервную копию сессии, БД, метаданных и загрузок."""
+    from tgagent.errors import CryptoError
+    from tgagent.observability.redaction import redact_text
+    from tgagent.security.backup import create_encrypted_backup
+    from tgagent.security.keystore import MasterKeyStore
+
+    settings = load_settings()
+    loc = _cli_locale(settings)
+    settings.ensure_directories()
+    try:
+        master_key = MasterKeyStore(key_file=key_file).load_key()
+        metadata_paths = [
+            path
+            for path in (
+                settings.permissions.policy_file,
+                settings.data_dir / "policy.chat.yaml",
+            )
+            if path is not None and path.exists() and path.is_file()
+        ]
+        manifest = create_encrypted_backup(
+            output_path=output,
+            master_key=master_key,
+            session_path=settings.session_path,
+            database_path=settings.storage.database_path,
+            downloads_dir=settings.media.download_dir,
+            metadata_paths=metadata_paths,
+        )
+    except CryptoError as exc:
+        err_console.print(localize("cli_backup_error", loc, error=redact_text(str(exc))))
+        raise typer.Exit(1) from exc
+    console.print(localize("cli_backup_ok", loc, output=output, count=len(manifest.files)))
+
+
+@app.command()
+def restore(
+    backup_file: Annotated[
+        Path,
+        typer.Option("--backup-file", "-b", help="Путь к зашифрованному архиву резервной копии."),
+    ],
+    target_dir: Annotated[
+        Path | None,
+        typer.Option("--target-dir", help="Целевой каталог данных (по умолчанию data_dir)."),
+    ] = None,
+    key_file: Annotated[
+        Path | None,
+        typer.Option("--key-file", help="Путь к файлу мастер-ключа."),
+    ] = None,
+) -> None:
+    """Восстановить данные из зашифрованной резервной копии."""
+    from tgagent.errors import CryptoError
+    from tgagent.observability.redaction import redact_text
+    from tgagent.security.backup import restore_encrypted_backup
+    from tgagent.security.keystore import MasterKeyStore
+
+    settings = load_settings()
+    loc = _cli_locale(settings)
+    destination = target_dir or settings.data_dir
+    try:
+        master_key = MasterKeyStore(key_file=key_file).load_key()
+        manifest = restore_encrypted_backup(
+            backup_file, target_data_dir=destination, master_key=master_key
+        )
+    except CryptoError as exc:
+        err_console.print(localize("cli_restore_error", loc, error=redact_text(str(exc))))
+        raise typer.Exit(1) from exc
+    console.print(
+        localize("cli_restore_ok", loc, destination=destination, count=len(manifest.files))
+    )
+
+
+@app.command("session-encrypt")
+def session_encrypt(
+    key_file: Annotated[
+        Path | None,
+        typer.Option("--key-file", help="Путь к файлу мастер-ключа."),
+    ] = None,
+    keep_plaintext: Annotated[
+        bool,
+        typer.Option(
+            "--keep-plaintext",
+            help="Не удалять исходный .session после шифрования.",  # noqa: RUF001
+        ),
+    ] = False,
+) -> None:
+    """Мигрировать локальную Telethon-сессию в зашифрованный формат (.session.enc)."""
+    from tgagent.errors import CryptoError
+    from tgagent.observability.redaction import redact_text
+    from tgagent.security.keystore import MasterKeyStore
+    from tgagent.security.session_vault import migrate_session_to_encrypted
+
+    settings = load_settings()
+    loc = _cli_locale(settings)
+    try:
+        master_key = MasterKeyStore(key_file=key_file).load_key()
+        result = migrate_session_to_encrypted(
+            session_path=settings.session_path,
+            master_key=master_key,
+            remove_plaintext=not keep_plaintext,
+        )
+    except CryptoError as exc:
+        err_console.print(localize("cli_session_enc_error", loc, error=redact_text(str(exc))))
+        raise typer.Exit(1) from exc
+    console.print(
+        localize(
+            "cli_session_enc_ok",
+            loc,
+            vault_path=result.vault_path,
+            rollback_path=result.rollback_path,
+        )
+    )
+
+
+@app.command("rotate-key")
+def rotate_key(
+    key_file: Annotated[
+        Path,
+        typer.Option("--key-file", help="Путь к файлу текущего мастер-ключа."),
+    ],
+    recovery_output: Annotated[
+        Path | None,
+        typer.Option(
+            "--recovery-output", help="Необязательный путь для зашифрованного recovery-пакета."
+        ),
+    ] = None,
+) -> None:
+    """Выполнить ротацию мастер-ключа и перешифровать локальный vault сессии."""
+    from tgagent.errors import CryptoError
+    from tgagent.observability.redaction import redact_text
+    from tgagent.security.keystore import MasterKeyStore, rotate_master_key
+
+    settings = load_settings()
+    loc = _cli_locale(settings)
+    vault_path = settings.session_path.with_suffix(".session.enc")
+    vaults = [vault_path] if vault_path.exists() else []
+    recovery_passphrase: str | None = None
+    if recovery_output is not None:
+        recovery_passphrase = typer.prompt(
+            localize("cli_rotate_key_prompt", loc), hide_input=True, confirmation_prompt=True
+        )
+    try:
+        result = rotate_master_key(
+            key_store=MasterKeyStore(key_file=key_file),
+            vault_paths=vaults,
+            recovery_passphrase=recovery_passphrase,
+            recovery_output=recovery_output,
+        )
+    except CryptoError as exc:
+        err_console.print(localize("cli_rotate_key_error", loc, error=redact_text(str(exc))))
+        raise typer.Exit(1) from exc
+    console.print(localize("cli_rotate_key_ok", loc, count=len(result.rotated_vaults)))
+
+
+@accounts_app.command("list")
+def accounts_list() -> None:
+    """List configured Telegram account profiles and their isolated directories."""
+    settings = _load_cli_settings()
+    loc = _cli_locale(settings)
+    if not settings.accounts:
+        console.print(localize("cli_accounts_empty", loc))
+        return
+    table = Table(title="Accounts")
+    table.add_column("Account")
+    table.add_column("Enabled")
+    table.add_column("Paused")
+    table.add_column("Data Dir")
+    for aid in sorted(settings.accounts):
+        resolved = settings.resolve_account(aid)
+        table.add_row(
+            resolved.account_id,
+            str(resolved.enabled),
+            str(resolved.manual_pause),
+            str(resolved.data_dir),
+        )
+    console.print(table)
+
+
+@accounts_app.command("status")
+def accounts_status(account_id: Annotated[str, typer.Argument()] = "default") -> None:
+    """Show isolated configuration and health metadata for an account profile."""
+    from tgagent.telegram.accounts import AccountLifecycleManager
+
+    settings = _load_cli_settings()
+    manager = AccountLifecycleManager(settings=settings)
+    snap = manager.get_handle(account_id).to_health_snapshot().to_dict()
+    console.print(json.dumps(snap, indent=2, ensure_ascii=False))
+
+
+@accounts_app.command("pause")
+def accounts_pause(
+    account_id: Annotated[str, typer.Argument()],
+    reason: Annotated[str, typer.Option("--reason")] = "paused by cli",
+) -> None:
+    """Pause scheduled and outbound execution for one isolated account."""
+    from tgagent.app import create_storage
+    from tgagent.telegram.accounts import AccountLifecycleManager
+
+    settings = _load_cli_settings()
+    loc = _cli_locale(settings)
+
+    async def main() -> None:
+        store = create_storage(settings)
+        await store.connect()
+        try:
+            manager = AccountLifecycleManager(settings=settings, storage=store)
+            handle = await manager.pause_account(account_id, reason=reason, actor="cli")
+            console.print(localize("account_paused", loc, account_id=handle.profile.account_id))
+        finally:
+            await store.close()
+
+    _run(main(), locale=loc, use_selector_loop=settings.storage.backend == "postgres")
+
+
+@accounts_app.command("resume")
+def accounts_resume(account_id: Annotated[str, typer.Argument()]) -> None:
+    """Resume execution for one paused account."""
+    from tgagent.app import create_storage
+    from tgagent.telegram.accounts import AccountLifecycleManager
+
+    settings = _load_cli_settings()
+    loc = _cli_locale(settings)
+
+    async def main() -> None:
+        store = create_storage(settings)
+        await store.connect()
+        try:
+            manager = AccountLifecycleManager(settings=settings, storage=store)
+            handle = await manager.resume_account(account_id, actor="cli")
+            console.print(localize("account_resumed", loc, account_id=handle.profile.account_id))
+        finally:
+            await store.close()
+
+    _run(main(), locale=loc, use_selector_loop=settings.storage.backend == "postgres")
+
+
+@storage_app.command("export")
+def storage_export(
+    output: Annotated[Path, typer.Argument(help="Destination snapshot file (.json or .tgenc).")],
+    account_id: Annotated[str | None, typer.Option("--account-id")] = None,
+    encrypt: Annotated[bool, typer.Option("--encrypt")] = False,
+    key_file: Annotated[Path | None, typer.Option("--key-file")] = None,
+) -> None:
+    """Export all storage repositories into a verified snapshot."""
+    from tgagent.app import create_storage
+    from tgagent.security.keystore import MasterKeyStore
+    from tgagent.storage.portability import export_storage_snapshot, write_snapshot_file
+
+    settings = _load_cli_settings()
+    loc = _cli_locale(settings)
+
+    async def main() -> None:
+        store = create_storage(settings)
+        await store.connect()
+        try:
+            snap = await export_storage_snapshot(
+                store, source_backend=settings.storage.backend, account_id=account_id
+            )
+            eff_key_file = key_file or (settings.account_data_dir() / ".master.key")
+            key = MasterKeyStore(key_file=eff_key_file).get_or_create_key() if encrypt else None
+            write_snapshot_file(snap, output, master_key=key)
+            console.print(localize("cli_storage_export_ok", loc, path=output))
+        finally:
+            await store.close()
+
+    _run(main(), locale=loc, use_selector_loop=settings.storage.backend == "postgres")
+
+
+@storage_app.command("import")
+def storage_import(
+    snapshot_path: Annotated[Path, typer.Argument(help="Snapshot file (.json or .tgenc).")],
+    rollback_dir: Annotated[Path | None, typer.Option("--rollback-dir")] = None,
+    key_file: Annotated[Path | None, typer.Option("--key-file")] = None,
+    clear_existing: Annotated[bool, typer.Option("--clear-existing")] = False,
+) -> None:
+    """Import a verified snapshot after capturing a pre-import rollback snapshot."""
+    from tgagent.app import create_storage
+    from tgagent.security.crypto import ENVELOPE_MAGIC
+    from tgagent.security.keystore import MasterKeyStore
+    from tgagent.storage.portability import import_storage_snapshot, read_snapshot_file
+
+    settings = _load_cli_settings()
+    loc = _cli_locale(settings)
+
+    async def main() -> None:
+        raw_head = snapshot_path.read_bytes()[:8] if snapshot_path.exists() else b""
+        eff_key_file = key_file or (settings.account_data_dir() / ".master.key")
+        key = (
+            MasterKeyStore(key_file=eff_key_file).load_key()
+            if (raw_head.startswith(ENVELOPE_MAGIC) or key_file is not None)
+            else None
+        )
+        snap = read_snapshot_file(snapshot_path, master_key=key)
+        store = create_storage(settings)
+        await store.connect()
+        try:
+            rb_dir = rollback_dir or (settings.account_data_dir() / "rollback")
+            res = await import_storage_snapshot(
+                store,
+                snap,
+                rollback_dir=rb_dir,
+                master_key=key,
+                clear_existing=clear_existing,
+            )
+            console.print(localize("cli_storage_import_ok", loc, rollback=res.rollback_path))
+        finally:
+            await store.close()
+
+    _run(main(), locale=loc, use_selector_loop=settings.storage.backend == "postgres")
+
+
+@storage_app.command("rollback")
+def storage_rollback(
+    rollback_path: Annotated[Path, typer.Argument(help="Pre-import rollback file.")],
+    key_file: Annotated[Path | None, typer.Option("--key-file")] = None,
+) -> None:
+    """Restore storage from a captured pre-import rollback snapshot."""
+    from tgagent.app import create_storage
+    from tgagent.security.crypto import ENVELOPE_MAGIC
+    from tgagent.security.keystore import MasterKeyStore
+    from tgagent.storage.portability import rollback_storage_import
+
+    settings = _load_cli_settings()
+    loc = _cli_locale(settings)
+
+    async def main() -> None:
+        raw_head = rollback_path.read_bytes()[:8] if rollback_path.exists() else b""
+        eff_key_file = key_file or (settings.account_data_dir() / ".master.key")
+        key = (
+            MasterKeyStore(key_file=eff_key_file).load_key()
+            if (raw_head.startswith(ENVELOPE_MAGIC) or key_file is not None)
+            else None
+        )
+        store = create_storage(settings)
+        await store.connect()
+        try:
+            await rollback_storage_import(store, rollback_path, master_key=key)
+            console.print(localize("cli_storage_rollback_ok", loc, path=rollback_path))
+        finally:
+            await store.close()
+
+    _run(main(), locale=loc, use_selector_loop=settings.storage.backend == "postgres")
+
+
 def main() -> None:
     """Console-script entry point."""
+    from tgagent.observability.redaction import install_redacted_excepthook
+
+    install_redacted_excepthook()
     app()
 
 

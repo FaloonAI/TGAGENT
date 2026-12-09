@@ -294,3 +294,35 @@ non-interactive fallback. [`tests/test_gateway.py`](../tests/test_gateway.py)
 proves enforcement actually happens at the choke point, and
 [`tests/test_integration.py`](../tests/test_integration.py) proves generated code
 cannot route around it.
+
+## Scope, Consent, Approval Binding, and Control Transport (ADR 0004)
+
+- **Scope & Consent (`security/consent.py`, `security/permissions.py`):** `Scope`
+  (`profile_id`, `account_id`, `chat_id`, `actor_id`, `purpose`) and `ConsentRecord`
+  (`expires_at`, `revoked_at`, `purposes`, `proof_ref`) are checked deterministically
+  before execution when `require_consent` is enabled or a `scope`/`consent_ref` is
+  supplied. Unknown, expired, revoked, cross-chat, or wrong-purpose requests are denied.
+- **Approval Binding (`security/confirm.py`, `telegram/gateway.py`):** Confirmations
+  carry `argument_digest`, `actor_id`, and `ttl_seconds`; `ApprovalBinding` invalidates
+  an approval if arguments, target, or actor change or if its TTL expires. `RunGrants`
+  are strictly isolated per run (`ContextVar`) and never inherited across runs.
+- **Control Transport (`interfaces/telegram_control.py`):** Direct control replies avoid
+  confirmation recursion while remaining gated by `_authorise`. Direct writes
+  (`control.send`, `control.edit`, `control.delete_own`) are recorded in `AuditRepository`,
+  foreign message edits are denied and audited (`control.edit_denied`), and operator
+  `stop` cancels pending confirmations and halts pending/scheduled writes.
+
+[`tests/test_policy_consent.py`](../tests/test_policy_consent.py) covers these
+invariants including parallel grant-isolation race tests.
+
+## Multi-Account Isolation and Admin RBAC (B15 / B17)
+
+- **Per-account budgets & fail-closed pause (`telegram/accounts.py`):** Each active
+  account (`--account <id>`) maintains an isolated `PermissionEngine` budget ledger,
+  data directory/storage partition, and OS file lock (`AccountSessionLock`). Pausing an
+  account via CLI (`tgagent accounts pause`) or Admin API (`POST /api/v1/accounts/<id>/pause`)
+  sets fail-closed `manual_pause` until explicitly resumed.
+- **Admin API RBAC (`interfaces/admin_api.py`):** Local/Web administrative access enforces
+  server-side `owner` / `operator` / `viewer` roles, allowed-scope enforcement, CSRF
+  verification (`X-CSRF-Token`) for cookie sessions, and `PermissionEngine` policy
+  verification on mutating endpoints, with Russian (`ru`) admin defaults (`admin.locale`).

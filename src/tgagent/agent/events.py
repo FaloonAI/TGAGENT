@@ -64,11 +64,19 @@ class RunResult:
     tool_calls: int = 0
     input_tokens: int = 0
     output_tokens: int = 0
+    estimated_input_tokens: int = 0
+    estimated_output_tokens: int = 0
+    usage_source: str = "reported"
+    profile_id: str | None = None
     duration_ms: float = 0.0
     #: Set when the run stopped for a reason other than finishing normally.
     stopped_because: str | None = None
     cancelled: bool = False
     errors: list[str] = field(default_factory=list)
+
+    @property
+    def total_tokens(self) -> int:
+        return self.input_tokens + self.output_tokens
 
     @property
     def succeeded(self) -> bool:
@@ -81,7 +89,23 @@ class RunResult:
             f"{self.input_tokens + self.output_tokens} tokens",
             f"{self.duration_ms / 1000:.1f}s",
         ]
+        if self.profile_id:
+            parts.append(f"profile={self.profile_id}")
         line = " · ".join(parts)
         if self.stopped_because:
             line += f" · stopped: {self.stopped_because}"
         return line
+
+    def owner_summary_ru(self) -> str:
+        """Russian summary of usage, profile, and stop reason for owner surfaces."""
+        parts = [
+            f"шаги: {self.steps}",
+            f"инструменты: {self.tool_calls}",
+            f"токены: {self.total_tokens} (вход {self.input_tokens}, выход {self.output_tokens}, источник: {self.usage_source})",
+            f"время: {self.duration_ms / 1000:.1f} сек",
+        ]
+        if self.profile_id:
+            parts.append(f"профиль: {self.profile_id}")
+        if self.stopped_because:
+            parts.append(f"причина остановки: {self.stopped_because}")
+        return " | ".join(parts)

@@ -68,6 +68,9 @@ proxy = ["PySocks>=1.7"]
 # The youtube plugin. Kept optional: it is large, it moves fast enough that a
 # pin goes stale in weeks, and most people never download a video.
 youtube = ["yt-dlp>=2024.8"]
+# Optional PostgreSQL persistence and pgvector similarity search (ADR-0008).
+postgres = ["psycopg[binary]>=3.2"]
+pgvector = ["pgvector>=0.3", "tgagent[postgres]"]
 all = ["tgagent[anthropic,openai,speedups,proxy,youtube]"]
 dev = [
   "tgagent[anthropic,openai,proxy]",
@@ -143,6 +146,9 @@ ignore = [
 # The container entrypoint runs before the application (and its logging) exists,
 # so stderr is the only channel it has.
 "docker/entrypoint.py" = ["T20"]
+# Localization catalogs intentionally combine Russian prose with English commands/identifiers.
+"src/tgagent/interfaces/admin_i18n.py" = ["RUF001"]
+"src/tgagent/interfaces/help_text.py" = ["RUF001"]
 
 [tool.ruff.lint.flake8-tidy-imports]
 ban-relative-imports = "parents"
@@ -176,6 +182,7 @@ strict = false
 minversion = "8.0"
 testpaths = ["tests"]
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 addopts = "-ra --strict-markers --strict-config"
 markers = [
   "integration: exercises several subsystems together (still fully offline)",

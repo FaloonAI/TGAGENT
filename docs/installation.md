@@ -87,7 +87,7 @@ See [development](development.md) for the full contributor setup.
 
 ```console
 $ tgagent version
-tgagent 0.1.0
+tgagent 1.0.0rc1
 python  3.12.3
 telethon 1.44.0
 
@@ -145,6 +145,7 @@ Database schema version 2 is newer than this build supports (1).
 ```
 
 Your session file is unaffected by upgrades — you do not need to sign in again.
+See [upgrading, migrations, and R11 recovery](upgrading.md) for pre-upgrade backups, PostgreSQL portability (`tgagent storage export|import|rollback`), and key rotation.
 
 ## Uninstalling
 

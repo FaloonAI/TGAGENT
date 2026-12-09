@@ -449,7 +449,7 @@ class TestBuiltInWords:
 
         answer = sent_messages(manager)[0]
         assert "@alex" in answer
-        assert "0/5 replies" in answer
+        assert "0/5" in answer
 
     async def test_unwatch_stops_everything_without_the_model(
         self, manager: FakeClientManager, storage: SQLiteStorage
@@ -462,7 +462,7 @@ class TestBuiltInWords:
         await bridge.handle_event(FakeControlEvent("agent unwatch", out=True))
         await settle()
 
-        assert "Stopped answering 1 chat" in sent_messages(manager)[0]
+        assert "Автоответы остановлены (отключено правил: 1)." in sent_messages(manager)[0]
         assert runtime.prompts == []
         assert await storage.watches.list_all(enabled_only=True) == []
 
@@ -479,7 +479,7 @@ class TestBuiltInWords:
         await bridge.handle_event(FakeControlEvent("agent watches", out=True))
         await settle()
 
-        assert "switched off" in sent_messages(manager)[0]
+        assert "Автоответы отключены" in sent_messages(manager)[0]
         assert "TGAGENT_AUTOREPLY__ENABLED" in sent_messages(manager)[0]
 
 

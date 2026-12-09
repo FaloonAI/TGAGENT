@@ -5,6 +5,7 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  workflow_call:
 
 concurrency:
   # A new push supersedes an in-flight run for the same ref.
@@ -172,9 +173,21 @@ jobs:
           /tmp/clean/bin/pip install --quiet dist/*.whl
           /tmp/clean/bin/tgagent version
           /tmp/clean/bin/tgagent --help > /dev/null
-          # config check exits 1 without Telegram credentials, which is correct
-          # behaviour here — assert on the message, not the exit code.
-          /tmp/clean/bin/tgagent config check || true
+          /tmp/clean/bin/tgagent demo
+          # config check must fail closed (exit 1) without Telegram credentials.
+          set +e
+          check_out=$(/tmp/clean/bin/tgagent config check 2>&1)
+          check_rc=$?
+          set -e
+          echo "$check_out"
+          if [ "$check_rc" -ne 1 ]; then
+            echo "::error::Expected 'tgagent config check' without credentials to exit 1, got $check_rc."
+            exit 1
+          fi
+          if ! echo "$check_out" | grep -qi "missing"; then
+            echo "::error::Expected 'tgagent config check' output to report missing credentials."
+            exit 1
+          fi
           echo "Clean install works."
 
       - uses: actions/upload-artifact@v4
@@ -183,12 +196,80 @@ jobs:
           path: dist/
           retention-days: 7
 
+  # ── React/TypeScript/Vite Admin Web UI ──────────────────────────────────────
+  web:
+    name: Web UI
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Lint & type check
+        run: |
+          npm run lint
+          npm run typecheck
+
+      - name: Unit tests & build
+        run: |
+          npm test
+          npm run build
+
+      - name: Audit production npm dependencies
+        run: npm audit --omit=dev --audit-level=high
+
+  # ── Container build & non-root fail-closed smoke ────────────────────────────
+  docker:
+    name: Docker image & smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build image
+        run: docker build -t tgagent:ci-smoke .
+
+      - name: Verify non-root execution, fail-closed healthcheck, and encrypted session guard
+        run: |
+          set -euo pipefail
+          docker run --rm --user 10001:10001 -e TGAGENT_DATA_DIR=/tmp/tgdata tgagent:ci-smoke tgagent version
+          docker run --rm --user 10001:10001 -e TGAGENT_DATA_DIR=/tmp/tgdata tgagent:ci-smoke tgagent demo
+          set +e
+          hc_out=$(docker run --rm --user 10001:10001 -e TGAGENT_DATA_DIR=/tmp/tgdata --entrypoint tgagent tgagent:ci-smoke healthcheck 2>&1)
+          hc_rc=$?
+          set -e
+          echo "$hc_out"
+          if [ "$hc_rc" -eq 0 ]; then
+            echo "::error::Expected standalone healthcheck without ready.json to exit non-zero."
+            exit 1
+          fi
+          set +e
+          err_out=$(docker run --rm -e TGAGENT_SESSION_ENC=ZmFrZQ== -e TGAGENT_DATA_DIR=/tmp/tgdata tgagent:ci-smoke tgagent version 2>&1)
+          err_rc=$?
+          set -e
+          echo "$err_out"
+          if [ "$err_rc" -eq 0 ]; then
+            echo "::error::Expected TGAGENT_SESSION_ENC without master key to fail closed."
+            exit 1
+          fi
+
   # ── A single required status, so branch protection needs one entry rather
   #    than a list that drifts out of date as the matrix changes.
   ci-ok:
     name: CI
     if: always()
-    needs: [lint, test, security, package]
+    needs: [lint, test, security, package, web, docker]
     runs-on: ubuntu-latest
     steps:
       - name: Verify every job succeeded

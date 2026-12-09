@@ -10,11 +10,11 @@ SDK to be installed.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 
 from tgagent.config.settings import LLMSettings
-from tgagent.errors import LLMConfigError
-from tgagent.llm.base import LLMProvider
+from tgagent.errors import LLMConfigError, UnsupportedCapabilityError
+from tgagent.llm.base import LLMProvider, Message, ProviderCapabilities, negotiate_messages
 
 ProviderFactory = Callable[[LLMSettings], LLMProvider]
 
@@ -99,6 +99,46 @@ def _make_fake(settings: LLMSettings) -> LLMProvider:
     from tgagent.llm.providers.fake import FakeProvider
 
     return FakeProvider(model=settings.model, context_window=settings.context_window)
+
+
+def negotiate_provider_route(
+    *,
+    primary: LLMProvider,
+    messages: Sequence[Message],
+    fallback: LLMProvider | None = None,
+    allow_text_fallback: bool = False,
+    allow_cross_provider_routing: bool = False,
+) -> tuple[LLMProvider, list[Message]]:
+    """Negotiate capabilities for *primary* without silent cross-provider transfer.
+
+    Only routes to *fallback* when ``allow_cross_provider_routing=True`` and an
+    explicit *fallback* provider was supplied. Otherwise either validates on
+    *primary* (optionally with approved text fallback) or raises
+    :class:`UnsupportedCapabilityError`.
+    """
+    primary_caps = getattr(primary, "capabilities", ProviderCapabilities(vision=True))
+    try:
+        prepared = negotiate_messages(
+            messages,
+            primary_caps,
+            allow_text_fallback=allow_text_fallback,
+        )
+        return primary, prepared
+    except UnsupportedCapabilityError as exc:
+        if fallback is None:
+            raise
+        if not allow_cross_provider_routing:
+            raise UnsupportedCapabilityError(
+                f"Provider {primary.name!r} ({primary.model}) lacks required capability and "
+                "silent cross-provider routing is disabled."
+            ) from exc
+        fallback_caps = getattr(fallback, "capabilities", ProviderCapabilities(vision=True))
+        prepared = negotiate_messages(
+            messages,
+            fallback_caps,
+            allow_text_fallback=allow_text_fallback,
+        )
+        return fallback, prepared
 
 
 register_provider("anthropic", _make_anthropic)

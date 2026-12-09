@@ -41,16 +41,27 @@ async def retry_async(
     base_delay: float = 1.0,
     max_delay: float = 30.0,
     description: str = "operation",
+    uncertain_external_write: bool = False,
 ) -> T:
     """Run *operation*, retrying :class:`LLMTransientError` up to *max_retries* times.
 
     Non-transient errors propagate immediately — retrying a 400 is pointless and
-    just multiplies the latency of a failure the caller needs to see.
+    just multiplies the latency of a failure the caller needs to see. When
+    ``uncertain_external_write=True``, timeouts also propagate immediately
+    without retrying because the external side effect may have succeeded.
     """
     last: LLMTransientError | None = None
     for attempt in range(1, max_retries + 2):
         try:
             return await operation()
+        except TimeoutError:
+            if uncertain_external_write:
+                log.warning(
+                    "llm.retry_blocked_uncertain_timeout",
+                    description=description,
+                    attempt=attempt,
+                )
+            raise
         except LLMTransientError as exc:
             last = exc
             if attempt > max_retries:

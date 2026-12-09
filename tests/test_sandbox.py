@@ -25,7 +25,9 @@ pytestmark = pytest.mark.slow
 
 @pytest.fixture
 def sandbox_settings() -> SandboxSettings:
-    return SandboxSettings(backend="subprocess", timeout=25.0, max_rpc_calls=20)
+    return SandboxSettings(
+        backend="subprocess", allow_subprocess=True, timeout=25.0, max_rpc_calls=20
+    )
 
 
 @pytest.fixture

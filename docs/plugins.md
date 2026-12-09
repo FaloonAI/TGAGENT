@@ -32,10 +32,14 @@ everything that process can reach: your session file, your API keys, your
 database. It is *not* the `python` tool, which holds no credentials and reaches
 Telegram only through a policed pipe.
 
-So installing a plugin is a decision of the same size as installing tgagent
-itself. Install what you would trust with the account, read the code of anything
-you are unsure about, and remember that `plugin add` pins a commit — an upgrade
-is a deliberate reinstall, never something that happens overnight.
+Because of that trust boundary, third-party plugin installation and in-process
+execution both fail closed by default (`plugins.allow_install = false` and
+`plugins.allow_third_party = false`), and newly installed plugins start disabled.
+To use a third-party plugin, the owner must explicitly opt in (`allow_install` /
+`allow_third_party`) and enable the plugin (`plugin on <name>`). Always read the
+code of anything you are unsure about, and remember that `plugin add` pins a
+commit — an upgrade is a deliberate reinstall, never something that happens
+overnight.
 
 What the loader still guarantees, regardless of what a plugin does:
 
@@ -274,7 +278,8 @@ asked to run your code inside their Telegram account — earn it.
 |---|---|---|
 | `plugins.enabled` | `true` | Master switch: off means no plugin tools at all |
 | `plugins.builtins_enabled` | `true` | Whether the shipped plugins start on |
-| `plugins.allow_install` | `true` | Off freezes the set to what is already on disk |
+| `plugins.allow_install` | `false` | Must be opted in explicitly before `plugin add` may fetch code |
+| `plugins.allow_third_party` | `false` | Must be opted in explicitly before non-builtin plugins are imported in-process |
 | `plugins.trusted_hosts` | `github.com`, `gitlab.com`, `codeberg.org` | https only, checked before fetching |
 | `plugins.max_installed` | `20` | |
 | `plugins.max_tools_per_plugin` | `12` | One plugin should not double the tool array |

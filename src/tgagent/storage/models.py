@@ -37,6 +37,7 @@ class Conversation:
 
     id: str = field(default_factory=_new_id)
     title: str = ""
+    account_id: str = "default"
     created_at: datetime = field(default_factory=_now)
     updated_at: datetime = field(default_factory=_now)
     metadata: dict[str, Any] = field(default_factory=dict)
@@ -59,9 +60,51 @@ class StoredMessage:
     token_estimate: int = 0
 
 
+class MemoryKind(StrEnum):
+    """Classification for stored memory items."""
+
+    FACT = "fact"
+    EPISODE = "episode"
+    PREFERENCE = "preference"
+
+
+def build_memory_scope_key(
+    *,
+    profile_id: str = "default",
+    account_id: str = "default",
+    chat_id: str | None = None,
+    participant_id: str | None = None,
+) -> str:
+    """Build a deterministic canonical namespace key for scoped memory."""
+    prof = profile_id.strip().casefold() or "default"
+    acc = account_id.strip().casefold() or "default"
+    chat = chat_id.strip() if chat_id is not None and chat_id.strip() else "*"
+    part = participant_id.strip() if participant_id is not None and participant_id.strip() else "*"
+    return f"profile={prof}|account={acc}|chat={chat}|participant={part}"
+
+
+@dataclass(slots=True, frozen=True)
+class MemoryScope:
+    """Namespace coordinates isolating memory across profiles, accounts, chats, and actors."""
+
+    profile_id: str = "default"
+    account_id: str = "default"
+    chat_id: str | None = None
+    participant_id: str | None = None
+
+    @property
+    def scope_key(self) -> str:
+        return build_memory_scope_key(
+            profile_id=self.profile_id,
+            account_id=self.account_id,
+            chat_id=self.chat_id,
+            participant_id=self.participant_id,
+        )
+
+
 @dataclass(slots=True)
 class MemoryFact:
-    """A durable fact or preference the agent should remember across runs."""
+    """A durable scoped fact, episode, or preference remembered across runs."""
 
     id: str = field(default_factory=_new_id)
     key: str = ""
@@ -70,6 +113,73 @@ class MemoryFact:
     #: Where this came from. Facts derived from Telegram content are marked so a
     #: reviewer can tell operator-stated preferences from model-inferred ones.
     source: str = "agent"
+    created_at: datetime = field(default_factory=_now)
+    updated_at: datetime = field(default_factory=_now)
+    scope_key: str = field(default_factory=lambda: build_memory_scope_key())
+    profile_id: str = "default"
+    account_id: str = "default"
+    chat_id: str | None = None
+    participant_id: str | None = None
+    kind: MemoryKind = MemoryKind.FACT
+    provenance_ref: str = ""
+    consent_ref: str | None = None
+    expires_at: datetime | None = None
+    quarantined: bool = False
+    embedding_version: str | None = None
+
+
+@dataclass(slots=True)
+class RollingContextEntry:
+    """Bounded rolling chat or participant context entry (reference R02)."""
+
+    id: str = field(default_factory=_new_id)
+    scope_key: str = ""
+    profile_id: str = "default"
+    account_id: str = "default"
+    chat_id: str = ""
+    participant_id: str | None = None
+    dedup_key: str = ""
+    content: str = ""
+    provenance_ref: str = ""
+    consent_ref: str | None = None
+    created_at: datetime = field(default_factory=_now)
+    expires_at: datetime | None = None
+
+
+@dataclass(slots=True)
+class MemoryEmbedding:
+    """Versioned embedding vector bound to a scoped :class:`MemoryFact`."""
+
+    fact_id: str = ""
+    scope_key: str = ""
+    embedding_version: str = "v1"
+    content_hash: str = ""
+    dimensions: int = 0
+    vector: list[float] = field(default_factory=list)
+    updated_at: datetime = field(default_factory=_now)
+
+
+class SummaryStatus(StrEnum):
+    ACTIVE = "active"
+    INVALIDATED = "invalidated"
+    RESET = "reset"
+
+
+@dataclass(slots=True)
+class MemorySummary:
+    """Controlled scope summary with source provenance and revocation status (R03)."""
+
+    id: str = field(default_factory=_new_id)
+    scope_key: str = ""
+    profile_id: str = "default"
+    account_id: str = "default"
+    chat_id: str | None = None
+    participant_id: str | None = None
+    summary_text: str = ""
+    source_fact_ids: list[str] = field(default_factory=list)
+    source_consent_refs: list[str] = field(default_factory=list)
+    status: SummaryStatus = SummaryStatus.ACTIVE
+    invalidation_reason: str | None = None
     created_at: datetime = field(default_factory=_now)
     updated_at: datetime = field(default_factory=_now)
 
@@ -83,9 +193,12 @@ class ScheduleKind(StrEnum):
 class TaskStatus(StrEnum):
     PENDING = "pending"
     RUNNING = "running"
+    WAITING_APPROVAL = "waiting_approval"
     SUCCEEDED = "succeeded"
     FAILED = "failed"
     SKIPPED = "skipped"
+    CANCELLED = "cancelled"
+    UNKNOWN_EFFECT = "unknown_effect"
 
 
 @dataclass(slots=True)
@@ -110,6 +223,21 @@ class ScheduledTask:
     last_error: str | None = None
     run_count: int = 0
     created_at: datetime = field(default_factory=_now)
+    #: Durable job lifecycle, lease, idempotency, consent, and cancellation fields (B13 / ADR-N07).
+    owner: str = "owner"
+    account_id: str = "default"
+    scope_key: str = ""
+    revision: int = 0
+    lease_owner: str | None = None
+    lease_until: datetime | None = None
+    attempt: int = 0
+    max_attempts: int = 3
+    idempotency_key: str | None = None
+    effect_dispatched: bool = False
+    cancelled_at: datetime | None = None
+    cancelled_by: str | None = None
+    expires_at: datetime | None = None
+    consent_ref: str | None = None
     #: Per-task policy overrides, e.g. forcing read-only for a summary job.
     metadata: dict[str, Any] = field(default_factory=dict)
 
@@ -130,6 +258,7 @@ class ChatWatch:
     #: channels, positive for a private chat. Matching depends on this being the
     #: same form the bridge sees.
     chat_id: int = 0
+    account_id: str = "default"
     chat_title: str = ""
     #: The operator's standing instruction, in their words.
     instruction: str = ""
@@ -171,6 +300,7 @@ class AuditEntry:
     id: str = field(default_factory=_new_id)
     run_id: str = ""
     conversation_id: str | None = None
+    account_id: str = "default"
     timestamp: datetime = field(default_factory=_now)
     #: Logical operation name, e.g. ``messages.SendMessage`` or ``sandbox.execute``.
     method: str = ""
@@ -191,3 +321,97 @@ class AuditEntry:
     suspicion: float = 0.0
     #: Where the call came from: ``tool``, ``sandbox``, or ``scheduler``.
     origin: str = "tool"
+
+
+class SubscriptionEventState(StrEnum):
+    """Durable state of an ingested event under a subscription."""
+
+    CLAIMED = "claimed"
+    PROCESSED = "processed"
+    SKIPPED = "skipped"
+    FAILED = "failed"
+
+
+class NotificationState(StrEnum):
+    """Durable owner outbox notification lifecycle (ADR-N10)."""
+
+    PENDING = "pending"
+    SENDING = "sending"
+    SENT = "sent"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+    UNKNOWN_EFFECT = "unknown_effect"
+
+
+@dataclass(slots=True)
+class EventSubscription:
+    """Explicit allowlisted subscription to scoped chat/channel events (default disabled)."""
+
+    id: str = field(default_factory=_new_id)
+    scope_key: str = ""
+    account_id: str = "default"
+    chat_id: int = 0
+    owner: str = "owner"
+    event_type: str = "channel_post"
+    filter_terms: list[str] = field(default_factory=list)
+    filter_enabled: bool = True
+    enabled: bool = False
+    cursor_message_id: int = 0
+    last_event_at: datetime | None = None
+    expires_at: datetime | None = None
+    quota_limit: int = 50
+    quota_used: int = 0
+    paused: bool = False
+    pause_reason: str | None = None
+    digest_mode: bool = False
+    draft_allowed: bool = False
+    consent_ref: str | None = None
+    created_at: datetime = field(default_factory=_now)
+    updated_at: datetime = field(default_factory=_now)
+
+    def expired(self, now: datetime) -> bool:
+        return self.expires_at is not None and now >= self.expires_at
+
+    def exhausted(self) -> bool:
+        return self.quota_limit >= 0 and self.quota_used >= self.quota_limit
+
+
+@dataclass(slots=True)
+class SubscriptionEventRecord:
+    """Deduplicated event state under an EventSubscription."""
+
+    id: str = field(default_factory=_new_id)
+    subscription_id: str = ""
+    scope_key: str = ""
+    event_key: str = ""
+    message_id: int = 0
+    matched_term: str | None = None
+    state: SubscriptionEventState = SubscriptionEventState.CLAIMED
+    summary_text: str | None = None
+    draft_text: str | None = None
+    created_at: datetime = field(default_factory=_now)
+    updated_at: datetime = field(default_factory=_now)
+
+
+@dataclass(slots=True)
+class OwnerNotification:
+    """Durable owner-only notification queued in the outbox."""
+
+    id: str = field(default_factory=_new_id)
+    subscription_id: str | None = None
+    scope_key: str = ""
+    recipient_id: int = 0
+    dedup_key: str = ""
+    event_type: str = "channel_post"
+    title_ru: str = ""
+    body_ru: str = ""
+    state: NotificationState = NotificationState.PENDING
+    attempts: int = 0
+    max_attempts: int = 3
+    effect_dispatched: bool = False
+    expires_at: datetime | None = None
+    next_attempt_at: datetime | None = None
+    last_error: str | None = None
+    created_at: datetime = field(default_factory=_now)
+    updated_at: datetime = field(default_factory=_now)
+    sent_at: datetime | None = None

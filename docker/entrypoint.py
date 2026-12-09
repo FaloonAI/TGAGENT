@@ -31,14 +31,21 @@ from __future__ import annotations
 import base64
 import binascii
 import os
-import pwd
 import stat
 import sys
 from pathlib import Path
+from typing import Any
+
+try:
+    import pwd as _pwd
+except ImportError:  # pragma: no cover - Windows unit test hosts
+    _pwd: Any = None
 
 RUN_AS = os.environ.get("TGAGENT_RUN_AS", "tgagent")
 DATA_DIR = Path(os.environ.get("TGAGENT_DATA_DIR", "/data"))
 SESSION_B64_VAR = "TGAGENT_SESSION_B64"
+SESSION_ENC_VAR = "TGAGENT_SESSION_ENC"
+ALLOW_LEGACY_B64_VAR = "TGAGENT_ALLOW_LEGACY_SESSION_B64"
 
 #: Every Telethon session is a SQLite database. Checking the magic catches the
 #: single most likely mistake — a truncated or re-wrapped copy-paste — at boot,
@@ -61,8 +68,10 @@ def resolve_account() -> tuple[int, int] | None:
     """The uid/gid to run as, or ``None`` to stay as we are."""
     if RUN_AS in ("", "root", "0"):
         return None
+    if _pwd is None:
+        die("pwd module is required to resolve non-root user on POSIX")
     try:
-        entry = pwd.getpwnam(RUN_AS)
+        entry = _pwd.getpwnam(RUN_AS)
     except KeyError:
         die(f"no such user {RUN_AS!r} in the image")
     return entry.pw_uid, entry.pw_gid
@@ -100,42 +109,69 @@ def take_ownership(path: Path, uid: int, gid: int) -> None:
 
 def install_session(session_dir: Path) -> None:
     """Write the session from the environment, if one was supplied and none exists."""
-    encoded = os.environ.get(SESSION_B64_VAR, "").strip()
-    if not encoded:
+    enc_value = os.environ.get(SESSION_ENC_VAR, "").strip()
+    b64_value = os.environ.get(SESSION_B64_VAR, "").strip()
+    if not enc_value and not b64_value:
         return
 
     session_dir.mkdir(parents=True, exist_ok=True)
+    if os.name != "nt":
+        session_dir.chmod(stat.S_IRWXU)
     name = os.environ.get("TGAGENT_TELEGRAM__SESSION_NAME", "tgagent")
     destination = session_dir / f"{name}.session"
 
     if destination.exists():
         # The volume wins. Overwriting a working session with a stale variable
         # would log the account out of the session it is actually using.
-        log(f"{destination.name} already present; ignoring {SESSION_B64_VAR}")
+        log(f"{destination.name} already present; ignoring session env")
         return
 
-    try:
-        raw = base64.b64decode(encoded, validate=True)
-    except (binascii.Error, ValueError) as exc:
-        die(
-            f"{SESSION_B64_VAR} is not valid base64 ({exc}). Regenerate it with "
-            f"`./hermes session-export` and paste the whole single line."
-        )
+    if enc_value:
+        from tgagent.errors import CryptoError
+        from tgagent.security.keystore import MasterKeyStore
+        from tgagent.security.session_vault import import_encrypted_session_env
 
-    if not raw.startswith(SQLITE_MAGIC):
-        die(
-            f"{SESSION_B64_VAR} did not decode to a Telethon session (a SQLite "
-            f"database). It was probably truncated in transit — regenerate it with "
-            f"`./hermes session-export` and check the value is complete."
+        try:
+            master_key = MasterKeyStore().load_key()
+            raw = import_encrypted_session_env(enc_value, master_key=master_key)
+        except CryptoError as exc:
+            die(f"failed to decrypt {SESSION_ENC_VAR}: {exc}")
+        source_label = SESSION_ENC_VAR
+    else:
+        allow_legacy = os.environ.get(ALLOW_LEGACY_B64_VAR, "1").strip().lower()
+        if allow_legacy in {"0", "false", "no", "off"}:
+            die(
+                f"deprecated plaintext {SESSION_B64_VAR} is disabled "
+                f"({ALLOW_LEGACY_B64_VAR}=0); provide {SESSION_ENC_VAR} instead."
+            )
+        log(
+            f"warning: deprecated plaintext {SESSION_B64_VAR} in use; "
+            f"migrate to encrypted {SESSION_ENC_VAR}"
         )
+        try:
+            raw = base64.b64decode(b64_value, validate=True)
+        except (binascii.Error, ValueError) as exc:
+            die(
+                f"{SESSION_B64_VAR} is not valid base64 ({exc}). Regenerate it with "
+                f"`tgagent session-export` and paste the whole single line."
+            )
+
+        if not raw.startswith(SQLITE_MAGIC):
+            die(
+                f"{SESSION_B64_VAR} did not decode to a Telethon session (a SQLite "
+                f"database). It was probably truncated in transit — regenerate it with "
+                f"`tgagent session-export` and check the value is complete."
+            )
+        source_label = SESSION_B64_VAR
 
     # Written 0600 from the start: never briefly world-readable.
-    handle = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+    handle = os.open(destination, flags, 0o600)
     try:
         os.write(handle, raw)
     finally:
         os.close(handle)
-    log(f"installed session from {SESSION_B64_VAR} ({len(raw)} bytes)")
+    log(f"installed session from {source_label} ({len(raw)} bytes)")
 
 
 def drop_privileges(uid: int, gid: int) -> None:
@@ -147,11 +183,29 @@ def drop_privileges(uid: int, gid: int) -> None:
     log(f"running as {RUN_AS} ({uid}:{gid})")
 
 
-def main(argv: list[str]) -> int:
-    command = argv or ["serve"]
-    account = resolve_account()
+def _ensure_non_root_data_dir(data_dir: Path) -> None:
+    """Verify the non-root process can write to *data_dir*, failing closed if not."""
+    try:
+        data_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        die(
+            f"cannot prepare data directory {data_dir} as non-root user: {exc}. "
+            f"Ensure the mounted volume is writable by uid {os.geteuid() if hasattr(os, 'geteuid') else 'tgagent'}."
+        )
+    if not os.access(data_dir, os.W_OK | os.X_OK):
+        die(
+            f"data directory {data_dir} is not writable by uid "
+            f"{os.geteuid() if hasattr(os, 'geteuid') else 'tgagent'}. "
+            "Fix volume ownership (e.g. chown 10001:10001) before starting."
+        )
 
-    if os.geteuid() == 0 and account is not None:
+
+def main(argv: list[str]) -> int:
+    command = argv or ["tgagent", "serve"]
+    is_root = hasattr(os, "geteuid") and os.geteuid() == 0
+    account = resolve_account() if is_root else None
+
+    if is_root and account is not None:
         uid, gid = account
         take_ownership(DATA_DIR, uid, gid)
         install_session(DATA_DIR / "sessions")
@@ -159,11 +213,11 @@ def main(argv: list[str]) -> int:
         take_ownership(DATA_DIR, uid, gid)
         drop_privileges(uid, gid)
     else:
-        # Unprivileged already — an ordinary `docker run --user`, or a platform
-        # that starts containers as non-root. Nothing to fix, and the session can
-        # still be installed if the directory happens to be writable.
-        if os.access(DATA_DIR.parent, os.W_OK) or DATA_DIR.exists():
-            install_session(DATA_DIR / "sessions")
+        # Unprivileged already — standard `USER tgagent`, `docker run --user`, or
+        # compose `cap_drop: ALL`. Verify `/data` is writable rather than ignoring
+        # permission failures until SQLite fails later.
+        _ensure_non_root_data_dir(DATA_DIR)
+        install_session(DATA_DIR / "sessions")
 
     os.execvp(command[0], command)  # noqa: S606 - the image's own entrypoint
 

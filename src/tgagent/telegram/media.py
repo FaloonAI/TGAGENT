@@ -19,7 +19,9 @@ Files arriving from Telegram are **hostile input**. The rules enforced here:
 
 from __future__ import annotations
 
+import base64
 import contextlib
+import json
 import re
 import time
 import unicodedata
@@ -30,6 +32,7 @@ from typing import Any
 
 from tgagent.config.settings import MediaSettings
 from tgagent.errors import MediaError, MediaTooLarge, MediaTypeRejected
+from tgagent.llm.base import DocumentPart, ImagePart
 from tgagent.observability.logging import get_logger
 from tgagent.telegram.gateway import CallContext, TelegramGateway
 
@@ -42,6 +45,26 @@ _LEADING_DOTS = re.compile(r"^\.+")
 #: are in fact. Photos are always JPEG on the wire, so they can still be matched
 #: against the allow-list rather than skipping it.
 _IMPLICIT_MIME_TYPES = {"MessageMediaPhoto": "image/jpeg"}
+
+_IMAGE_MIME_TYPES: dict[str, tuple[bytes, ...]] = {
+    "image/png": (b"\x89PNG\r\n\x1a\n",),
+    "image/jpeg": (b"\xff\xd8\xff",),
+    "image/gif": (b"GIF87a", b"GIF89a"),
+    "image/webp": (b"RIFF",),
+}
+
+_SAFE_TEXT_MIME_PREFIXES = (
+    "text/",
+    "application/json",
+)
+_BLOCKED_DOC_MIME_FRAGMENTS = (
+    "macroenabled",
+    "ms-excel.sheet.macro",
+    "ms-word.document.macro",
+    "x-msdownload",
+    "x-sh",
+    "javascript",
+)
 
 
 @dataclass(slots=True)
@@ -249,6 +272,117 @@ class MediaManager:
             file_name=path.name,
             message_id=int(message_id),
         )
+
+    # ------------------------------------------------- typed media & docs ---
+    def prepare_image_part(
+        self,
+        path: Path,
+        *,
+        mime_type: str,
+        fallback_text: str = "",
+    ) -> ImagePart:
+        """Validate a quarantined image file and return an inline :class:`ImagePart`."""
+        resolved = self._assert_readable_inside_root(path)
+        norm_mime = mime_type.strip().lower()
+        signatures = _IMAGE_MIME_TYPES.get(norm_mime)
+        if signatures is None:
+            raise MediaTypeRejected(f"Unsupported image MIME type: {mime_type!r}.")
+
+        size = resolved.stat().st_size
+        if size > self._settings.max_image_bytes:
+            raise MediaTooLarge(
+                f"{resolved.name} is {size:,} bytes, over the "
+                f"{self._settings.max_image_bytes:,}-byte image limit."
+            )
+
+        data = resolved.read_bytes()
+        if not any(data.startswith(sig) for sig in signatures):
+            raise MediaTypeRejected(
+                f"{resolved.name} content does not match declared MIME type {norm_mime!r}."
+            )
+        if norm_mime == "image/webp" and (len(data) < 12 or data[8:12] != b"WEBP"):
+            raise MediaTypeRejected(f"{resolved.name} is not a valid WebP container.")
+
+        return ImagePart(
+            data_base64=base64.b64encode(data).decode("ascii"),
+            mime_type=norm_mime,
+            size_bytes=len(data),
+            fallback_text=fallback_text,
+            source_ref=resolved.name,
+        )
+
+    def extract_document_text(
+        self,
+        path: Path,
+        *,
+        mime_type: str,
+    ) -> DocumentPart:
+        """Extract bounded inert text from safe text/JSON documents (never execute macros)."""
+        resolved = self._assert_readable_inside_root(path)
+        norm_mime = mime_type.strip().lower()
+        suffix = resolved.suffix.lower()
+
+        if suffix in {e.lower() for e in self._settings.blocked_extensions} or suffix in {
+            ".docm",
+            ".xlsm",
+            ".pptm",
+        }:
+            raise MediaTypeRejected(
+                f"Refusing to extract {resolved.name}: active/macro extension {suffix!r} is blocked."
+            )
+        if any(frag in norm_mime for frag in _BLOCKED_DOC_MIME_FRAGMENTS):
+            raise MediaTypeRejected(
+                f"Refusing to extract {resolved.name}: active/macro MIME {norm_mime!r} is blocked."
+            )
+        if not any(norm_mime.startswith(prefix) for prefix in _SAFE_TEXT_MIME_PREFIXES):
+            raise MediaTypeRejected(
+                f"Document MIME {norm_mime!r} is not eligible for inert text extraction."
+            )
+
+        size = resolved.stat().st_size
+        if size > self._settings.max_document_extract_bytes:
+            raise MediaTooLarge(
+                f"{resolved.name} is {size:,} bytes, over the "
+                f"{self._settings.max_document_extract_bytes:,}-byte document extraction limit."
+            )
+
+        deadline = time.monotonic() + self._settings.extraction_timeout_seconds
+        raw = resolved.read_bytes()
+        if time.monotonic() > deadline:
+            raise MediaError(f"Document extraction timed out for {resolved.name}.")
+
+        if norm_mime.startswith("application/json"):
+            try:
+                parsed = json.loads(raw.decode("utf-8"))
+                extracted = json.dumps(parsed, ensure_ascii=False, indent=2)
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise MediaTypeRejected(f"Invalid UTF-8/JSON in {resolved.name}.") from exc
+        else:
+            extracted = raw.decode("utf-8", errors="replace")
+
+        max_chars = self._settings.max_extracted_chars
+        truncated = len(extracted) > max_chars
+        bounded = extracted[:max_chars]
+        return DocumentPart(
+            file_name=resolved.name,
+            mime_type=norm_mime,
+            text=bounded,
+            size_bytes=size,
+            truncated=truncated,
+            source_ref=resolved.name,
+        )
+
+    def _assert_readable_inside_root(self, path: Path) -> Path:
+        try:
+            resolved = path.resolve()
+            root = self._root.resolve()
+        except OSError as exc:
+            raise MediaError(f"Could not verify media path: {exc}") from exc
+        if not resolved.is_relative_to(root):
+            raise MediaError(f"Refusing media path outside quarantine root: {resolved}")
+        if not resolved.is_file():
+            raise MediaError(f"Media file does not exist: {resolved}")
+        return resolved
 
     # ------------------------------------------------------------- cleanup --
     def cleanup(self, *, now: datetime | None = None) -> int:

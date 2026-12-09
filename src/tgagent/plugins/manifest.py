@@ -103,7 +103,9 @@ def parse_manifest(data: dict[str, Any], *, source: str, builtin: bool = False) 
         )
 
     entry = text("entry")
-    if not _ENTRY.match(entry):
+    if not _ENTRY.match(entry) or any(
+        part in ("", "..") for part in entry.split(":", 1)[0].split(".")
+    ):
         raise PluginError(
             f"{source}: [plugin] entry must look like 'module:function' — the module "
             f"is imported from the plugin's own directory and the function returns its "

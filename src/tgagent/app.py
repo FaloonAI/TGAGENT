@@ -33,10 +33,12 @@ from tgagent.scheduler.scheduler import Scheduler
 from tgagent.security.confirm import AutoDenyConfirmation, ConfirmationProvider
 from tgagent.security.permissions import PermissionEngine, granted
 from tgagent.storage.models import ScheduledTask
+from tgagent.storage.postgres import PostgresStorage
 from tgagent.storage.sqlite import SQLiteStorage
 from tgagent.telegram.client import TelegramClientManager
 from tgagent.telegram.gateway import TelegramGateway
 from tgagent.telegram.history import HistoryReader
+from tgagent.telegram.locks import AccountSessionLock
 from tgagent.telegram.media import MediaManager
 from tgagent.telegram.schema import TelegramSchemaIndex
 from tgagent.telegram.serialize import entity_to_dict
@@ -44,6 +46,29 @@ from tgagent.tools import build_default_registry
 from tgagent.tools.base import ToolRegistry
 
 log = get_logger(__name__)
+
+
+def create_storage(settings: Settings) -> SQLiteStorage | PostgresStorage:
+    """Instantiate the configured persistence backend (SQLite default, PostgreSQL optional)."""
+    if settings.storage.backend == "postgres":
+        dsn = (
+            settings.storage.postgres_dsn.get_secret_value()
+            if settings.storage.postgres_dsn is not None
+            else None
+        )
+        return PostgresStorage(
+            dsn=dsn,
+            schema=settings.storage.postgres_schema,
+            min_pool_size=settings.storage.postgres_min_pool_size,
+            max_pool_size=settings.storage.postgres_max_pool_size,
+            connect_timeout_seconds=settings.storage.postgres_connect_timeout_seconds,
+            pgvector_enabled=settings.storage.pgvector_enabled,
+            pgvector_dimensions=settings.storage.pgvector_dimensions,
+        )
+    return SQLiteStorage(
+        settings.storage.database_path,  # type: ignore[arg-type]
+        busy_timeout_ms=settings.storage.busy_timeout_ms,
+    )
 
 
 class Application:
@@ -73,14 +98,12 @@ class Application:
         self.confirmations: ConfirmationProvider = confirmations or AutoDenyConfirmation()
         self.permissions = PermissionEngine(self.settings.permissions)
 
-        self.storage = SQLiteStorage(
-            self.settings.storage.database_path,  # type: ignore[arg-type]
-            busy_timeout_ms=self.settings.storage.busy_timeout_ms,
-        )
+        self.storage: SQLiteStorage | PostgresStorage = create_storage(self.settings)
         self.schema = TelegramSchemaIndex(self.settings.schema_cache_path)
 
         self._provider: LLMProvider | None = provider
         self._telegram: TelegramClientManager | None = None
+        self._session_lock: AccountSessionLock | None = None
         self.gateway: TelegramGateway | None = None
         self.history: HistoryReader | None = None
         self.media: MediaManager | None = None
@@ -103,6 +126,7 @@ class Application:
         connect_telegram: bool = True,
         start_scheduler: bool = False,
         allow_unsafe_sandbox: bool = False,
+        allow_subprocess_sandbox: bool = False,
     ) -> Self:
         """Bring the application up.
 
@@ -115,7 +139,11 @@ class Application:
         await self.storage.connect()
         await self._prune_audit()
 
-        self.sandbox = create_sandbox(self.settings.sandbox, allow_unsafe=allow_unsafe_sandbox)
+        self.sandbox = create_sandbox(
+            self.settings.sandbox,
+            allow_unsafe=allow_unsafe_sandbox,
+            allow_subprocess=allow_subprocess_sandbox,
+        )
 
         if connect_telegram:
             await self._connect_telegram()
@@ -159,6 +187,10 @@ class Application:
             await self._telegram.stop()
             self._telegram = None
             self._telegram_connected = False
+
+        if self._session_lock is not None:
+            self._session_lock.release()
+            self._session_lock = None
 
         if self._provider is not None:
             with contextlib.suppress(Exception):
@@ -293,6 +325,12 @@ class Application:
 
     # ------------------------------------------------------------ internals --
     async def _connect_telegram(self) -> None:
+        resolved = self.settings.resolve_account(self.settings.active_account)
+        if self._session_lock is None:
+            self._session_lock = AccountSessionLock(
+                resolved.lock_path, account_id=resolved.account_id
+            )
+        self._session_lock.acquire()
         manager = self.telegram
         await manager.start(require_authorization=True)
         self._telegram_connected = True
@@ -327,8 +365,16 @@ class Application:
             telegram.proxy.get_secret_value() if telegram.proxy else None,
             telegram.phone,
         )
+        for cfg in self.settings.accounts.values():
+            secret_registry.register(
+                cfg.telegram.api_hash.get_secret_value(),
+                cfg.telegram.proxy.get_secret_value() if cfg.telegram.proxy else None,
+                cfg.telegram.phone,
+            )
         if key := self.settings.llm.api_key:
             secret_registry.register(key.get_secret_value())
+        if pg_dsn := self.settings.storage.postgres_dsn:
+            secret_registry.register(pg_dsn.get_secret_value())
 
     async def _prune_audit(self) -> None:
         days = self.settings.storage.audit_retention_days

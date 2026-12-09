@@ -1,0 +1,294 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { AdminApiClient, ApiClientError, type AuthCredentials } from "./api/client";
+import { AuthGate } from "./components/AuthGate";
+import { DashboardPanels } from "./components/DashboardPanels";
+import { MESSAGES } from "./i18n/messages";
+import type { AdminLocale, DashboardSnapshot, NavSection, ThemeMode } from "./types/api";
+
+interface AppProps {
+  client?: AdminApiClient;
+  initialAuth?: AuthCredentials | null;
+  initialLocale?: AdminLocale;
+}
+
+export function App({
+  client: injectedClient,
+  initialAuth = null,
+  initialLocale = "ru",
+}: AppProps) {
+  const client = useMemo(() => injectedClient ?? new AdminApiClient(), [injectedClient]);
+  const [locale, setLocale] = useState<AdminLocale>(initialLocale);
+  const [theme, setTheme] = useState<ThemeMode>("dark");
+  const [auth, setAuth] = useState<AuthCredentials | null>(initialAuth);
+  const [section, setSection] = useState<NavSection>("overview");
+  const [snapshot, setSnapshot] = useState<DashboardSnapshot | null>(null);
+  const [isOnline, setIsOnline] = useState<boolean>(true);
+  const [loading, setLoading] = useState<boolean>(false);
+  const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [confirmStop, setConfirmStop] = useState<boolean>(false);
+  const [errorText, setErrorText] = useState<string | null>(null);
+  const [liveAnnouncement, setLiveAnnouncement] = useState<string>("");
+
+  const t = MESSAGES[locale];
+
+  useEffect(() => {
+    document.documentElement.lang = locale;
+  }, [locale]);
+
+  useEffect(() => {
+    document.documentElement.setAttribute("data-theme", theme);
+  }, [theme]);
+
+  const refresh = useCallback(
+    async (activeAuth: AuthCredentials, activeLocale: AdminLocale) => {
+      setLoading(true);
+      try {
+        const next = await client.fetchSnapshot(activeAuth, activeLocale);
+        setSnapshot(next);
+        setIsOnline(true);
+        setErrorText(null);
+      } catch (err) {
+        if (err instanceof ApiClientError) {
+          setErrorText(`${t.errorPrefix} [${err.code}]: ${err.message}`);
+          if (err.status === 401) {
+            setAuth(null);
+            setSnapshot(null);
+          }
+        } else {
+          setIsOnline(false);
+          setErrorText(t.offlineBanner);
+        }
+      } finally {
+        setLoading(false);
+      }
+    },
+    [client, t.errorPrefix, t.offlineBanner]
+  );
+
+  useEffect(() => {
+    if (auth) {
+      void refresh(auth, locale);
+    }
+  }, [auth, locale, refresh]);
+
+  const runMutation = async (key: string, fn: () => Promise<{ message: string }>) => {
+    if (!auth) return;
+    setBusyKey(key);
+    try {
+      const res = await fn();
+      setLiveAnnouncement(res.message || t.actionSucceeded);
+      setErrorText(null);
+      await refresh(auth, locale);
+    } catch (err) {
+      if (err instanceof ApiClientError) {
+        setErrorText(`${t.errorPrefix} [${err.code}]: ${err.message}`);
+      } else {
+        setIsOnline(false);
+        setErrorText(t.offlineBanner);
+      }
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const statusMode = snapshot?.status.status?.mode;
+  const isConnected = snapshot?.status.status?.connected ?? false;
+  const isHalted = snapshot?.status.status?.halted || statusMode === "halted";
+
+  const connectionBadge = !isOnline
+    ? { label: t.stateOffline, cls: "badge-danger", desc: t.connectionOfflineLabel }
+    : isHalted
+      ? { label: t.stateHalted, cls: "badge-danger", desc: t.connectionOnlineLabel }
+      : isConnected && statusMode === "live"
+        ? { label: t.stateLive, cls: "badge-live", desc: t.connectionOnlineLabel }
+        : { label: t.stateOffline, cls: "badge-warn", desc: t.connectionOnlineLabel };
+
+  const navItems: Array<{ id: NavSection; label: string }> = [
+    { id: "overview", label: t.navOverview },
+    { id: "governance", label: t.navGovernance },
+    { id: "profiles", label: t.navProfiles },
+    { id: "subscriptions", label: t.navSubscriptions },
+    { id: "memory", label: t.navMemory },
+  ];
+
+  return (
+    <div className="app-shell">
+      <a href="#main-content" className="skip-link">
+        {t.skipToContent}
+      </a>
+
+      <header className="topbar">
+        <div className="topbar-brand">
+          <div>
+            <h1 className="topbar-title">{t.appTitle}</h1>
+            <div className="topbar-subtitle">{t.appSubtitle}</div>
+          </div>
+          {auth ? (
+            <span
+              className={`badge ${connectionBadge.cls}`}
+              title={connectionBadge.desc}
+              aria-label={connectionBadge.desc}
+            >
+              {connectionBadge.label}
+            </span>
+          ) : null}
+        </div>
+
+        <div className="topbar-controls">
+          <button
+            type="button"
+            className="btn"
+            aria-label={t.localeSwitchLabel}
+            onClick={() => setLocale((prev) => (prev === "ru" ? "en" : "ru"))}
+          >
+            {locale === "ru" ? "EN" : "RU"}
+          </button>
+
+          <button
+            type="button"
+            className="btn"
+            aria-label={t.themeSwitchLabel}
+            onClick={() => setTheme((prev) => (prev === "dark" ? "light" : "dark"))}
+          >
+            {theme === "dark" ? t.themeLight : t.themeDark}
+          </button>
+
+          {auth ? (
+            <>
+              <button
+                type="button"
+                className="btn"
+                disabled={loading}
+                onClick={() => void refresh(auth, locale)}
+              >
+                {t.refresh}
+              </button>
+              <button
+                type="button"
+                className="btn btn-danger"
+                onClick={() => setConfirmStop(true)}
+              >
+                {t.emergencyStop}
+              </button>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => {
+                  setAuth(null);
+                  setSnapshot(null);
+                  setErrorText(null);
+                }}
+              >
+                {t.signOut}
+              </button>
+            </>
+          ) : null}
+        </div>
+      </header>
+
+      <div className="sr-only" role="status" aria-live="polite">
+        {liveAnnouncement}
+      </div>
+
+      {!auth ? (
+        <AuthGate
+          t={t}
+          errorText={errorText}
+          onConnect={(creds) => {
+            setErrorText(null);
+            setAuth(creds);
+          }}
+        />
+      ) : (
+        <div className="workspace">
+          <nav className="sidebar" aria-label={t.navLabel}>
+            {navItems.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                className="nav-item"
+                aria-current={section === item.id ? "page" : undefined}
+                onClick={() => setSection(item.id)}
+              >
+                {item.label}
+              </button>
+            ))}
+          </nav>
+
+          <main id="main-content" className="main-content">
+            {!isOnline ? (
+              <div className="alert alert-warn" role="alert">
+                {t.connectionOfflineLabel}
+              </div>
+            ) : null}
+
+            {errorText ? (
+              <div className="alert alert-danger" role="alert">
+                {errorText}
+              </div>
+            ) : null}
+
+            {confirmStop ? (
+              <div className="alert alert-danger" role="dialog" aria-label={t.emergencyStop}>
+                <p style={{ marginTop: 0 }}>{t.confirmStopPrompt}</p>
+                <div className="row-actions">
+                  <button
+                    type="button"
+                    className="btn btn-danger"
+                    disabled={busyKey === "stop"}
+                    onClick={() => {
+                      setConfirmStop(false);
+                      void runMutation("stop", () => client.emergencyStop(auth, locale));
+                    }}
+                  >
+                    {t.confirmStopButton}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => setConfirmStop(false)}
+                  >
+                    {t.cancelButton}
+                  </button>
+                </div>
+              </div>
+            ) : null}
+
+            {loading && !snapshot ? <p className="muted">{t.loading}</p> : null}
+
+            {snapshot ? (
+              <DashboardPanels
+                section={section}
+                snapshot={snapshot}
+                t={t}
+                busyKey={busyKey}
+                onApprove={(id) =>
+                  void runMutation(`apr:${id}`, () =>
+                    client.resolveApproval(auth, locale, id, "approve")
+                  )
+                }
+                onDeny={(id) =>
+                  void runMutation(`apr:${id}`, () =>
+                    client.resolveApproval(auth, locale, id, "deny")
+                  )
+                }
+                onRevokeConsent={(id) =>
+                  void runMutation(`consent:${id}`, () =>
+                    client.revokeConsent(auth, locale, id)
+                  )
+                }
+                onReconcileNotification={(id) =>
+                  void runMutation(`notif:${id}`, () =>
+                    client.reconcileNotification(auth, locale, id, true)
+                  )
+                }
+              />
+            ) : null}
+          </main>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default App;

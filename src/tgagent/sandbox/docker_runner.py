@@ -75,6 +75,9 @@ class DockerSandbox(SubprocessSandbox):
             "/tmp:rw,noexec,nosuid,size=64m",  # noqa: S108
             f"--memory={s.max_memory_mb}m",
             f"--memory-swap={s.max_memory_mb}m",
+            "--cpus=1.0",
+            "--ulimit",
+            f"cpu={s.max_cpu_seconds}:{s.max_cpu_seconds}",
             "--pids-limit=64",
             "--cap-drop=ALL",
             "--security-opt",

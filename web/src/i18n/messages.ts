@@ -1,0 +1,207 @@
+import type { AdminLocale } from "../types/api";
+
+export interface Messages {
+  appTitle: string;
+  appSubtitle: string;
+  skipToContent: string;
+  navLabel: string;
+  navOverview: string;
+  navGovernance: string;
+  navProfiles: string;
+  navSubscriptions: string;
+  navMemory: string;
+  stateLive: string;
+  stateOffline: string;
+  stateHalted: string;
+  stateDegraded: string;
+  connectionOnlineLabel: string;
+  connectionOfflineLabel: string;
+  refresh: string;
+  emergencyStop: string;
+  confirmStopPrompt: string;
+  confirmStopButton: string;
+  cancelButton: string;
+  localeSwitchLabel: string;
+  themeSwitchLabel: string;
+  themeDark: string;
+  themeLight: string;
+  signOut: string;
+  authTitle: string;
+  authDescription: string;
+  authTokenLabel: string;
+  authTokenPlaceholder: string;
+  authCsrfLabel: string;
+  authSubmit: string;
+  authCookieMode: string;
+  authNoStorageNotice: string;
+  loading: string;
+  offlineBanner: string;
+  errorPrefix: string;
+  emptyItems: string;
+  actorRole: string;
+  healthComponentsTitle: string;
+  approvalsTitle: string;
+  approveAction: string;
+  denyAction: string;
+  statusPending: string;
+  statusApproved: string;
+  statusDenied: string;
+  consentsTitle: string;
+  revokeAction: string;
+  consentActive: string;
+  consentRevoked: string;
+  budgetsTitle: string;
+  budgetsProvider: string;
+  budgetsModel: string;
+  budgetsTokens: string;
+  budgetsRequests: string;
+  profilesTitle: string;
+  subscriptionsTitle: string;
+  subscriptionEnabled: string;
+  subscriptionPaused: string;
+  notificationsTitle: string;
+  reconcileSent: string;
+  memoryTitle: string;
+  memoryQuarantined: string;
+  auditTitle: string;
+  actionSucceeded: string;
+}
+
+export const MESSAGES: Record<AdminLocale, Messages> = {
+  ru: {
+    appTitle: "TGAGENT Next",
+    appSubtitle: "Локальная консоль управления",
+    skipToContent: "Перейти к основному содержимому",
+    navLabel: "Разделы панели управления",
+    navOverview: "Обзор и здоровье",
+    navGovernance: "Одобрения и согласия",
+    navProfiles: "Профили и бюджеты",
+    navSubscriptions: "Подписки и уведомления",
+    navMemory: "Память и аудит",
+    stateLive: "В сети (Live)",
+    stateOffline: "Офлайн",
+    stateHalted: "Остановлен",
+    stateDegraded: "Ограничен",
+    connectionOnlineLabel: "Связь с Admin API активна",
+    connectionOfflineLabel: "Нет связи с Admin API — показаны последние данные",
+    refresh: "Обновить",
+    emergencyStop: "Аварийный стоп",
+    confirmStopPrompt: "Остановить активные задачи, подписки и перевести систему в режим HALT?",
+    confirmStopButton: "Подтвердить стоп",
+    cancelButton: "Отмена",
+    localeSwitchLabel: "Переключить язык интерфейса",
+    themeSwitchLabel: "Переключить тему оформления",
+    themeDark: "Тёмная",
+    themeLight: "Светлая",
+    signOut: "Выйти",
+    authTitle: "Вход в консоль администратора",
+    authDescription:
+      "Введите токен доступа администратора или используйте серверную HttpOnly-сессию с CSRF-токеном.",
+    authTokenLabel: "Bearer-токен (только в памяти)",
+    authTokenPlaceholder: "Введите токен администратора",
+    authCsrfLabel: "CSRF-токен (для cookie-сессии)",
+    authSubmit: "Подключиться",
+    authCookieMode: "Использовать cookie-сессию",
+    authNoStorageNotice:
+      "Токены никогда не сохраняются в HTML, localStorage или sessionStorage.",
+    loading: "Загрузка состояния...",
+    offlineBanner: "Сервер недоступен или вернул ошибку сети.",
+    errorPrefix: "Ошибка",
+    emptyItems: "Нет записей для отображения.",
+    actorRole: "Роль",
+    healthComponentsTitle: "Состояние подсистем (R09)",
+    approvalsTitle: "Запросы на подтверждение",
+    approveAction: "Одобрить",
+    denyAction: "Отклонить",
+    statusPending: "Ожидает",
+    statusApproved: "Одобрено",
+    statusDenied: "Отклонено",
+    consentsTitle: "Согласия пользователей",
+    revokeAction: "Отозвать",
+    consentActive: "Активно",
+    consentRevoked: "Отозвано",
+    budgetsTitle: "Бюджеты моделей",
+    budgetsProvider: "Провайдер",
+    budgetsModel: "Модель",
+    budgetsTokens: "Токены",
+    budgetsRequests: "Запросы",
+    profilesTitle: "Профили и персоны",
+    subscriptionsTitle: "Подписки на события",
+    subscriptionEnabled: "Активна",
+    subscriptionPaused: "На паузе",
+    notificationsTitle: "Исходящие уведомления",
+    reconcileSent: "Подтвердить отправку",
+    memoryTitle: "Память агента",
+    memoryQuarantined: "Карантин",
+    auditTitle: "Журнал аудита",
+    actionSucceeded: "Действие выполнено",
+  },
+  en: {
+    appTitle: "TGAGENT Next",
+    appSubtitle: "Local Admin Console",
+    skipToContent: "Skip to main content",
+    navLabel: "Dashboard sections",
+    navOverview: "Overview & Health",
+    navGovernance: "Approvals & Consent",
+    navProfiles: "Profiles & Budgets",
+    navSubscriptions: "Subscriptions & Outbox",
+    navMemory: "Memory & Audit",
+    stateLive: "Live",
+    stateOffline: "Offline",
+    stateHalted: "Halted",
+    stateDegraded: "Degraded",
+    connectionOnlineLabel: "Admin API connected",
+    connectionOfflineLabel: "Admin API unreachable — showing last known state",
+    refresh: "Refresh",
+    emergencyStop: "Emergency Stop",
+    confirmStopPrompt: "Halt runtime permissions and pause all active tasks and subscriptions?",
+    confirmStopButton: "Confirm Stop",
+    cancelButton: "Cancel",
+    localeSwitchLabel: "Switch interface language",
+    themeSwitchLabel: "Switch color theme",
+    themeDark: "Dark",
+    themeLight: "Light",
+    signOut: "Sign out",
+    authTitle: "Administrator Sign-In",
+    authDescription:
+      "Provide an administrator bearer token or use an HttpOnly cookie session with CSRF token.",
+    authTokenLabel: "Bearer token (in-memory only)",
+    authTokenPlaceholder: "Enter administrator token",
+    authCsrfLabel: "CSRF token (for cookie sessions)",
+    authSubmit: "Connect",
+    authCookieMode: "Use cookie session",
+    authNoStorageNotice:
+      "Tokens are never persisted in HTML, localStorage, or sessionStorage.",
+    loading: "Loading state...",
+    offlineBanner: "Server is unreachable or returned a network error.",
+    errorPrefix: "Error",
+    emptyItems: "No items to display.",
+    actorRole: "Role",
+    healthComponentsTitle: "Subsystem Health (R09)",
+    approvalsTitle: "Pending Approvals",
+    approveAction: "Approve",
+    denyAction: "Deny",
+    statusPending: "Pending",
+    statusApproved: "Approved",
+    statusDenied: "Denied",
+    consentsTitle: "Consent Records",
+    revokeAction: "Revoke",
+    consentActive: "Active",
+    consentRevoked: "Revoked",
+    budgetsTitle: "Model Budgets",
+    budgetsProvider: "Provider",
+    budgetsModel: "Model",
+    budgetsTokens: "Tokens",
+    budgetsRequests: "Requests",
+    profilesTitle: "Profiles & Personas",
+    subscriptionsTitle: "Event Subscriptions",
+    subscriptionEnabled: "Enabled",
+    subscriptionPaused: "Paused",
+    notificationsTitle: "Owner Notifications",
+    reconcileSent: "Confirm Sent",
+    memoryTitle: "Agent Memory",
+    memoryQuarantined: "Quarantined",
+    auditTitle: "Audit Log",
+    actionSucceeded: "Action completed",
+  },
+};

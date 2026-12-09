@@ -39,12 +39,12 @@ policy.yml
 *.db-wal
 *.sqlite
 *.sqlite3
-data/
-downloads/
-media/
+/data/
+/downloads/
+/media/
 .tmp-data/
 tgagent-data/
-logs/
+/logs/
 *.log
 
 # ─────────────────────────────────────────────────────────────────────────────

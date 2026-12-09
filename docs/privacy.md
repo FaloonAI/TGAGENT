@@ -51,13 +51,13 @@ configured LLM provider. The sandbox makes none at all.
 
 | Path | Contains |
 |---|---|
-| `sessions/*.session` | **An authenticated session key.** Equivalent to being logged in. |
+| `sessions/*.session` / `*.session.enc` | **An authenticated session key** (plaintext `.session` or encrypted `.session.enc` protected by `MasterKeyStore`). |
 | `tgagent.db` | Conversations (including message excerpts the agent quoted), memory facts, tasks, audit log |
 | `media/<run-id>/` | Downloaded files, verbatim |
 | `cache/telethon-schema.json` | The API index. No personal data |
 
-The database is **not encrypted**. Use full-disk encryption; the session file
-alone is enough to take over the account.
+Use `tgagent session-encrypt` (or `TGAGENT_SESSION_ENC` in containers), encrypted `tgagent backup` / `tgagent restore`, and `tgagent rotate-key` to keep session credentials encrypted at rest (`MasterKeyStore`). The SQLite database (`tgagent.db`) or PostgreSQL tables themselves are **not encrypted by tgagent**, so continue using full-disk or volume encryption alongside encrypted session/backup vaults.
+See [upgrading & R11 recovery](upgrading.md).
 
 ## Minimising exposure
 
@@ -152,3 +152,33 @@ to harvest a group's messages is a misuse of it, a Telegram terms-of-service
 violation, and in many jurisdictions illegal. The permission system exists to
 protect the account owner — it is not a mechanism for making surveillance
 convenient.
+
+## Outbound provider gate, revocation, and retention
+
+- **Outbound provider gate (`security/egress.py`):** Every LLM call passes
+  through `OutboundProviderGate` before leaving the runtime. Calls for
+  unpermitted purposes (`allowed_egress_purposes`), external providers when
+  `local_only_provider=True`, or external providers lacking active matching
+  consent when `require_consent=True` fail closed with `PermissionDenied`.
+  Registered secrets and credential patterns are redacted from outbound prompts
+  and tool results before transmission.
+- **Revocation (`security/revocation.py`):** Revoking a `ConsentRecord` via
+  `RevocationManager.revoke()` clears registered in-memory caches and disables
+  matching `ScheduledTask` and `ChatWatch` records so background work cannot
+  continue after access is withdrawn.
+- **Purge and retention (`storage/sqlite.py`):** `SQLiteStorage.purge_chat()`
+  removes chat-scoped watches and memory entries and disables matching tasks;
+  `SQLiteStorage.enforce_retention()` prunes expired audit rows and downloaded
+  media files.
+
+## Residual risks and live gate
+
+- **Residual risks:** Hosted LLM providers still receive whatever non-redacted
+  message text is sent in-scope; `tgagent.db` remains unencrypted unless
+  full-disk encryption or an encrypted volume is used; heuristic secret/injection
+  patterns are defence-in-depth and not guarantees.
+- **Live gate:** Before connecting any live Telegram account or external LLM
+  provider, the owner must explicitly approve: applicable Telegram and provider
+  terms, participant consent where required, scoped `chat_allowlist` /
+  `require_consent` / `local_only_provider` policy, tested revocation and stop
+  controls, and backup/restore readiness.

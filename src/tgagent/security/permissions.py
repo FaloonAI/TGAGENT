@@ -32,6 +32,7 @@ from tgagent.config.settings import PermissionSettings
 from tgagent.errors import PermissionDenied
 from tgagent.observability.logging import get_logger
 from tgagent.risk import PolicyDecision, RiskTier
+from tgagent.security.consent import ConsentStore, Scope
 
 log = get_logger(__name__)
 
@@ -431,6 +432,10 @@ class OperationRequest:
     target: str | None = None
     #: ``tool``, ``sandbox``, or ``scheduler``.
     origin: str = "tool"
+    actor_id: str | None = None
+    purpose: str | None = None
+    scope: Scope | None = None
+    consent_ref: str | None = None
 
     @property
     def argument_digest(self) -> str:
@@ -702,9 +707,29 @@ def classify(method: str) -> RiskTier:
 class PermissionEngine:
     """Applies :class:`~tgagent.config.settings.PermissionSettings` to operations."""
 
-    def __init__(self, settings: PermissionSettings) -> None:
+    def __init__(
+        self,
+        settings: PermissionSettings,
+        *,
+        consent_store: ConsentStore | None = None,
+    ) -> None:
         self._settings = settings
+        self._consent_store = consent_store
         self._outbound_count = 0
+        self._halted_reason: str | None = None
+
+    @property
+    def halted(self) -> bool:
+        """True when an emergency stop has halted outbound/write operations."""
+        return self._halted_reason is not None
+
+    def halt(self, reason: str = "Halted by operator stop command.") -> None:
+        """Emergency stop: deny all externally-visible/destructive operations."""
+        self._halted_reason = reason
+
+    def resume(self) -> None:
+        """Clear an emergency halt (explicit operator action)."""
+        self._halted_reason = None
 
     @property
     def settings(self) -> PermissionSettings:
@@ -736,12 +761,22 @@ class PermissionEngine:
 
         is_write = risk.at_least(RiskTier.EXTERNALLY_VISIBLE)
 
+        if self._halted_reason is not None and is_write:
+            return AuthorizationResult(
+                PolicyDecision.DENY,
+                risk,
+                self._halted_reason,
+            )
+
         if s.read_only_mode and is_write:
             return AuthorizationResult(
                 PolicyDecision.DENY,
                 risk,
                 "read_only_mode is enabled; write operations are blocked.",
             )
+
+        if consent_reason := self._check_consent(request):
+            return AuthorizationResult(PolicyDecision.DENY, risk, consent_reason)
 
         if is_write and self._outbound_count >= s.max_outbound_per_run:
             return AuthorizationResult(
@@ -821,6 +856,52 @@ class PermissionEngine:
         )
 
     # ------------------------------------------------------------ internals --
+    def _check_consent(self, request: OperationRequest) -> str | None:
+        requires = (
+            self._settings.require_consent
+            or request.consent_ref is not None
+            or (request.scope is not None and self._consent_store is not None)
+        )
+        if not requires:
+            return None
+        if self._consent_store is None:
+            return "Consent is required, but no consent store is configured."
+
+        scope = request.scope or Scope(
+            chat_id=request.target,
+            actor_id=request.actor_id,
+            purpose=request.purpose or "general",
+        )
+        actor_id = request.actor_id if request.actor_id is not None else scope.actor_id
+        chat_id = request.target if request.target is not None else scope.chat_id
+        purpose = request.purpose or scope.purpose
+
+        if request.consent_ref is not None:
+            record = self._consent_store.get(request.consent_ref)
+            if record is None:
+                return f"Consent reference {request.consent_ref!r} was not found."
+            ok, reason = record.permits(
+                actor_id=actor_id,
+                chat_id=chat_id,
+                purpose=purpose,
+                profile_id=scope.profile_id,
+                account_id=scope.account_id,
+            )
+            return None if ok else reason
+
+        record = self._consent_store.find_active(
+            Scope(
+                profile_id=scope.profile_id,
+                account_id=scope.account_id,
+                chat_id=chat_id,
+                actor_id=actor_id,
+                purpose=purpose,
+            )
+        )
+        if record is None:
+            return "No active consent covers this actor, chat scope, and purpose."
+        return None
+
     def _lookup_decision(self, method: str, risk: RiskTier) -> PolicyDecision:
         namespace, key = canonical_method_key(method)
 

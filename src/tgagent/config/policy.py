@@ -45,6 +45,8 @@ _SCALAR_FIELDS = {
     "read_only_mode": bool,
     "confirmation_timeout": float,
     "max_outbound_per_run": int,
+    "require_consent": bool,
+    "approval_ttl_seconds": float,
 }
 
 

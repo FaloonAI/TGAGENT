@@ -138,6 +138,12 @@ agent chase something pointless.
 for. Read them; a confirmation naming a recipient you do not recognise is the
 system working.
 
+**Heuristics are not guarantees.** `security/injection.py` is best-effort
+pattern matching for fence annotation and audit visibility; paraphrase,
+obfuscation, and novel phrasing bypass regexes. Security relies on deterministic
+fencing (`security/trust.py`), the `PermissionEngine`, and the
+`OutboundProviderGate` (`security/egress.py`), never on heuristics alone.
+
 ## Reducing exposure
 
 | Measure | Effect |

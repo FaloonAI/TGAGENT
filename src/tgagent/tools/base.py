@@ -28,8 +28,10 @@ if TYPE_CHECKING:  # pragma: no cover
     from tgagent.config.settings import Settings
     from tgagent.sandbox.base import SandboxRunner
     from tgagent.security.confirm import ConfirmationProvider
+    from tgagent.security.consent import ConsentStore
     from tgagent.security.permissions import PermissionEngine
     from tgagent.storage.base import MemoryRepository, TaskRepository, WatchRepository
+    from tgagent.storage.models import MemoryScope
     from tgagent.telegram.gateway import TelegramGateway
     from tgagent.telegram.history import HistoryReader
     from tgagent.telegram.media import MediaManager
@@ -56,6 +58,9 @@ class ToolContext:
     schema: TelegramSchemaIndex | None = None
     sandbox: SandboxRunner | None = None
     memory: MemoryRepository | None = None
+    scope: MemoryScope | None = None
+    consent_store: ConsentStore | None = None
+    embedding_provider: Any = None
     tasks: TaskRepository | None = None
     watches: WatchRepository | None = None
     #: The policy engine, for tools that need to *ask what would happen* rather

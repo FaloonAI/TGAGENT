@@ -69,9 +69,14 @@ def next_run_after(
 
     if kind is ScheduleKind.CRON:
         zone = _resolve_timezone(timezone)
-        local = after.astimezone(zone)
+        after_utc = after.astimezone(UTC)
+        local = after_utc.astimezone(zone)
         try:
             iterator = croniter(expression, local)
+            for _ in range(4):
+                candidate = iterator.get_next(datetime).astimezone(UTC)
+                if candidate > after_utc:
+                    return candidate
             return iterator.get_next(datetime).astimezone(UTC)
         except (CroniterBadCronError, ValueError) as exc:
             raise SchedulerError(f"Cannot evaluate cron {expression!r}: {exc}") from exc

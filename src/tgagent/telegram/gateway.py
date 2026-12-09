@@ -44,11 +44,13 @@ from tgagent.security.confirm import (
     ConfirmationProvider,
     ConfirmationRequest,
 )
+from tgagent.security.consent import Scope
 from tgagent.security.injection import ScanResult, scan_many
 from tgagent.security.permissions import (
     AuthorizationResult,
     OperationRequest,
     PermissionEngine,
+    canonical_method_key,
 )
 from tgagent.storage.base import AuditRepository
 from tgagent.storage.models import AuditEntry
@@ -95,6 +97,10 @@ class CallContext:
     origin: str = "tool"
     #: Whether a human is available to answer confirmation prompts.
     interactive: bool = True
+    actor_id: str | None = None
+    purpose: str | None = None
+    scope: Scope | None = None
+    consent_ref: str | None = None
 
 
 class TelegramGateway:
@@ -159,6 +165,10 @@ class TelegramGateway:
             arguments=arguments,
             target=extract_target(arguments),
             origin=ctx.origin,
+            actor_id=ctx.actor_id,
+            purpose=ctx.purpose,
+            scope=ctx.scope,
+            consent_ref=ctx.consent_ref,
         )
 
         verdict = self._permissions.authorize(request, interactive=ctx.interactive)
@@ -445,9 +455,26 @@ class TelegramGateway:
                 target=target_display,
                 arguments=request.arguments,
                 reason=verdict.reason,
+                argument_digest=request.argument_digest,
+                actor_id=request.actor_id,
+                ttl_seconds=self._settings.approval_ttl_seconds,
             )
         )
         if outcome.approved:
+            if outcome.binding is not None:
+                _, method_key = canonical_method_key(request.method)
+                ok, reason = outcome.binding.matches(
+                    method_key=method_key,
+                    argument_digest=request.argument_digest,
+                    actor_id=request.actor_id,
+                    target=request.target,
+                )
+                if not ok:
+                    return AuthorizationResult(
+                        PolicyDecision.DENY,
+                        verdict.risk,
+                        reason,
+                    )
             return AuthorizationResult(
                 PolicyDecision.ALLOW,
                 verdict.risk,

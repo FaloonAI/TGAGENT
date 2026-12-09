@@ -68,6 +68,9 @@ twine check dist/*
 python -m venv /tmp/clean
 /tmp/clean/bin/pip install dist/*.whl
 /tmp/clean/bin/tgagent version
+/tmp/clean/bin/tgagent --help > /dev/null
+/tmp/clean/bin/tgagent demo
+/tmp/clean/bin/tgagent config check   # must exit 1 and report missing credentials
 ```
 
 A clean virtualenv, the built wheel, and the console script actually running.
@@ -101,21 +104,31 @@ TGAGENT_TELEGRAM__API_HASH: ""
 so that a test which somehow tried to connect fails loudly rather than silently
 picking up a developer's real credentials.
 
+## Jobs in `ci.yml`
+
+- `lint`: Ruff lint (`ruff check`), formatting (`ruff format --check`), and strict `mypy`.
+- `test`: Pytest matrix across Ubuntu (`3.11`, `3.12`, `3.13`) and Windows (`3.12`) with offline network guards.
+- `security`: `bandit -r src/tgagent` and `pip-audit --strict --desc` over frozen dependencies plus tracked-secret checks (`.session`, `.env`).
+- `package`: `python -m build`, `twine check dist/*`, and clean-venv wheel smoke tests (`tgagent version`, `demo`, fail-closed `config check`).
+- `web`: Node 22 build and checks in `web/` (`npm ci`, `npm run lint`, `npm run typecheck`, `npm test`, `npm run build`, `npm audit --omit=dev`).
+- `docker`: `docker build` + non-root (`10001:10001`) `version`, `demo`, `healthcheck`, and fail-closed `TGAGENT_SESSION_ENC` smokes.
+- `ci-ok`: Single aggregated required check over all jobs above.
+
 ## Release
 
 [`.github/workflows/release.yml`](../.github/workflows/release.yml), triggered by
-a `v*` tag.
+a `v*` tag (or manual `workflow_dispatch` with `dry_run: true`).
 
-1. Build sdist and wheel.
-2. `twine check`.
-3. **Verify the tag matches `__about__.py`.** A tag that disagrees with the
+1. Run the full `ci.yml` validation suite (`workflow_call`) before packaging.
+2. Build sdist and wheel.
+3. `twine check`.
+4. **Verify the tag matches `__about__.py`.** A tag that disagrees with the
    package version produces a release nobody can reproduce.
-4. Publish to PyPI via **trusted publishing** — no long-lived token stored in the
-   repository.
+5. Publish to PyPI via **trusted publishing** only on `v*` tags when `!inputs.dry_run` — no long-lived token stored in the repository.
 
 ```bash
 # bump src/tgagent/__about__.py, then:
-git tag v0.2.0 && git push origin v0.2.0
+git tag v1.0.0rc1 && git push origin v1.0.0rc1
 ```
 
 `workflow_dispatch` with `dry_run: true` builds and validates without publishing.
@@ -135,9 +148,10 @@ migrating is a deliberate task, not something to be nudged into by a bot.
 ruff check . && ruff format --check .
 mypy
 pytest
-bandit -r src/tgagent -c pyproject.toml --skip B102,B307 -q
-pip-audit --strict
+bandit -r src/tgagent -c pyproject.toml -q
+pip-audit --strict --desc
 python -m build && twine check dist/*
+cd web && npm ci && npm run lint && npm run typecheck && npm test && npm run build
 ```
 
 Or install the pre-commit hooks — see [development](development.md).

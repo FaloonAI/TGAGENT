@@ -70,6 +70,7 @@ def write_plugin(
     from tgagent.plugins import InstalledPlugin
 
     state.put(InstalledPlugin(name=name, source="https://github.com/test/plugin", enabled=enabled))
+    settings.plugins.allow_third_party = True
     return directory
 
 

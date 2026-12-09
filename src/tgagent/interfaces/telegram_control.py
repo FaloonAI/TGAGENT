@@ -63,6 +63,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hashlib
+import inspect
 import time
 import uuid
 from collections import deque
@@ -78,6 +79,12 @@ from tgagent.agent.runtime import AgentRuntime
 from tgagent.config.settings import TelegramControlSettings
 from tgagent.errors import TgAgentError
 from tgagent.interfaces.admin import RuntimeAdmin
+from tgagent.interfaces.admin_i18n import (
+    DEFAULT_ADMIN_LOCALE,
+    AdminLocale,
+    localize,
+    normalize_admin_locale,
+)
 from tgagent.interfaces.autoreply import (
     STOPPED_BY_OPERATOR,
     AutoReplyWatcher,
@@ -99,8 +106,40 @@ from tgagent.storage.models import AuditEntry, ChatWatch
 log = get_logger(__name__)
 
 #: Words that answer a confirmation prompt in the affirmative / negative.
-_YES = frozenset({"y", "yes", "ok", "okay", "allow", "approve", "go", "do it", "👍"})
-_NO = frozenset({"n", "no", "nope", "deny", "stop", "cancel", "don't", "dont", "👎"})
+_YES = frozenset(
+    {
+        "y",
+        "yes",
+        "ok",
+        "okay",
+        "allow",
+        "approve",
+        "go",
+        "do it",
+        "👍",
+        "да",
+        "ок",
+        "разрешить",
+        "одобрить",
+    }
+)
+_NO = frozenset(
+    {
+        "n",
+        "no",
+        "nope",
+        "deny",
+        "stop",
+        "cancel",
+        "don't",
+        "dont",
+        "👎",
+        "нет",
+        "отмена",
+        "отклонить",
+        "стоп",
+    }
+)
 
 #: Instructions handled by the bridge itself rather than passed to the model.
 _STOP_WORDS = frozenset({"stop", "cancel", "abort", "halt"})
@@ -289,14 +328,17 @@ class ChatConfirmation:
         if _active_source.get() is None:
             return ConfirmationOutcome(
                 approved=False,
-                reason="No chat is attached to this run, so nobody could be asked.",
+                reason=localize("control_confirm_no_chat", self._bridge.locale),
             )
         return await self._inner.confirm(request)
 
     async def _ask(self, request: ConfirmationRequest) -> ConfirmationOutcome:
         source = _active_source.get()
         if source is None:  # pragma: no cover - guarded by confirm() above
-            return ConfirmationOutcome(approved=False, reason="No chat attached.")
+            return ConfirmationOutcome(
+                approved=False,
+                reason=localize("control_confirm_no_chat", self._bridge.locale),
+            )
         return await self._bridge.ask_in_chat(source, request)
 
 
@@ -312,13 +354,18 @@ class _Progress:
     """
 
     started: float
-    note: str = "Working on it"
+    locale: AdminLocale = DEFAULT_ADMIN_LOCALE
+    note: str = ""
     step: int = 0
     tool_calls: int = 0
     #: The tool currently running, if any.
     tool: str = ""
     #: Number of edits made so far, which drives the pulse frame.
     ticks: int = 0
+
+    def __post_init__(self) -> None:
+        if not self.note:
+            self.note = localize("control_working", self.locale)
 
     @property
     def elapsed(self) -> float:
@@ -329,9 +376,16 @@ class _Progress:
         elapsed time is in it — Telegram rejects an edit that changes nothing."""
         facts = []
         if self.step:
-            facts.append(f"step {self.step}")
+            facts.append(localize("control_step", self.locale, step=self.step))
         if self.tool_calls:
-            facts.append(f"{self.tool_calls} tool call{'' if self.tool_calls == 1 else 's'}")
+            facts.append(
+                localize(
+                    "control_tool_calls",
+                    self.locale,
+                    count=self.tool_calls,
+                    plural="" if self.tool_calls == 1 else "s",
+                )
+            )
         tail = " · ".join(facts)
         head = f"{_PULSE[self.ticks % len(_PULSE)]} {self.note}… {_duration(self.elapsed)}"
         if self.tool:
@@ -372,11 +426,19 @@ class _StatusMessage:
     it is ready, and the run never notices.
     """
 
-    def __init__(self, writer: _ChatWriter, *, interval: float, enabled: bool) -> None:
+    def __init__(
+        self,
+        writer: _ChatWriter,
+        *,
+        interval: float,
+        enabled: bool,
+        locale: AdminLocale = DEFAULT_ADMIN_LOCALE,
+    ) -> None:
         self._writer = writer
         self._interval = interval
         self._enabled = enabled
-        self._progress = _Progress(started=time.monotonic())
+        self._locale = locale
+        self._progress = _Progress(started=time.monotonic(), locale=locale)
         self._message_id: int | None = None
         self._ticker: asyncio.Task[None] | None = None
 
@@ -438,20 +500,20 @@ class _StatusMessage:
         match event.kind:
             case EventKind.STEP_STARTED:
                 progress.step = _int_or_none(event.data.get("step")) or progress.step + 1
-                progress.note = "Thinking"
+                progress.note = localize("control_thinking", self._locale)
                 progress.tool = ""
             case EventKind.TOOL_CALL_STARTED:
                 progress.tool = str(event.data.get("tool") or "")
                 progress.tool_calls += 1
-                progress.note = "Working on it"
+                progress.note = localize("control_working", self._locale)
             case EventKind.TOOL_CALL_FINISHED:
                 progress.tool = ""
             case EventKind.THINKING_DELTA:
-                progress.note = "Thinking"
+                progress.note = localize("control_thinking", self._locale)
             case EventKind.TEXT_DELTA | EventKind.ASSISTANT_MESSAGE:
-                progress.note = "Writing the answer"
+                progress.note = localize("control_writing", self._locale)
             case EventKind.CONTEXT_COMPACTED:
-                progress.note = "Compacting the conversation"
+                progress.note = localize("control_compacting", self._locale)
             case _:
                 pass
 
@@ -497,6 +559,9 @@ class TelegramControlBridge:
         admin: RuntimeAdmin | None = None,
         tasks: TaskRepository | None = None,
         scheduler_running: Callable[[], bool] | None = None,
+        permissions: Any = None,
+        scheduler: Any = None,
+        locale: AdminLocale | None = None,
     ) -> None:
         self._manager = manager
         self._runtime_factory = runtime_factory
@@ -504,6 +569,9 @@ class TelegramControlBridge:
         self._me_id = me_id
         self._audit = audit
         self._log_arguments = log_arguments
+        self._locale: AdminLocale = normalize_admin_locale(
+            locale if locale is not None else settings.admin_locale
+        )
         #: Answers other people's messages under a standing instruction. Absent
         #: unless the deployment turned it on; see :mod:`tgagent.interfaces.autoreply`.
         self._watcher = watcher
@@ -517,6 +585,8 @@ class TelegramControlBridge:
         #: Asked at report time, not captured at construction: the scheduler does
         #: not exist until the application starts, which is after this is built.
         self._scheduler_running = scheduler_running
+        self._permissions = permissions
+        self._scheduler = scheduler
 
         self.confirmations = ChatConfirmation(self, timeout=confirmation_timeout)
 
@@ -532,6 +602,13 @@ class TelegramControlBridge:
         self._stopped = asyncio.Event()
         #: When this bridge came up, for what ``ping`` reports.
         self._since = time.monotonic()
+
+    @property
+    def locale(self) -> AdminLocale:
+        return self._locale
+
+    def _msg(self, code: str, **kwargs: Any) -> str:
+        return localize(code, self._locale, **kwargs)
 
     # ---------------------------------------------------------- lifecycle ----
     async def start(self) -> None:
@@ -678,23 +755,31 @@ class TelegramControlBridge:
 
         if word in _STOP_WORDS:
             run = self._active.get(source.key)
+            pending = self._pending_confirmations.get(source.key)
+            if pending is not None and not pending.future.done():
+                pending.future.set_result(False)
+            if self._permissions is not None and hasattr(self._permissions, "halt"):
+                self._permissions.halt(self._msg("control_halt_reason"))
+            if self._scheduler is not None:
+                sched = self._scheduler() if callable(self._scheduler) else self._scheduler
+                if sched is not None and hasattr(sched, "stop"):
+                    await sched.stop(timeout=0.0)
             if run is None:
-                await self._reply(source, "Nothing is running in this chat.")
+                await self._reply(source, self._msg("control_stop_idle"))
             else:
                 run.cancel.set()
-                await self._reply(source, "Stopping.")
+                await self._reply(source, self._msg("control_stopping"))
             return True
 
         if word in _RESET_WORDS:
             self._reset_conversation(source)
-            await self._reply(source, "Started a fresh conversation for this chat.")
+            await self._reply(source, self._msg("control_reset_done"))
             return True
 
         if source.key in self._active:
             await self._reply(
                 source,
-                f"Still working on the previous request here. "
-                f"Send `{self._settings.trigger} stop` to cancel it.",
+                self._msg("control_busy", trigger=self._settings.trigger),
             )
             return False
 
@@ -724,6 +809,7 @@ class TelegramControlBridge:
             ),
             interval=self._settings.progress_interval,
             enabled=self._settings.progress_updates,
+            locale=self._locale,
         )
 
     async def _run_command(self, source: CommandSource, cancel: asyncio.Event) -> None:
@@ -735,22 +821,26 @@ class TelegramControlBridge:
         try:
             # Acknowledged before queueing, not after: the whole reason this
             # message exists is that waiting is when you doubt it is listening.
-            await status.open("Queued" if self._semaphore.locked() else "Working on it")
+            await status.open(
+                self._msg("control_queued")
+                if self._semaphore.locked()
+                else self._msg("control_working")
+            )
             async with self._semaphore:
                 if cancel.is_set():
-                    await status.finish("Cancelled.")
+                    await status.finish(self._msg("control_cancelled"))
                     return
-                status.set_note("Working on it")
+                status.set_note(self._msg("control_working"))
                 await self._execute(source, cancel, status)
         except asyncio.CancelledError:
             with contextlib.suppress(Exception):
-                await status.finish("Cancelled.")
+                await status.finish(self._msg("control_cancelled"))
             raise
         # The operator gets told what broke; the bridge keeps listening.
         except Exception as exc:
             log.error("control.run_failed", chat=source.chat_id, error=str(exc), exc_info=True)
             with contextlib.suppress(Exception):
-                await status.finish(f"⚠️ That failed: {exc}")
+                await status.finish(self._msg("control_run_failed", error=exc))
         finally:
             with contextlib.suppress(Exception):
                 await status.close()
@@ -771,14 +861,21 @@ class TelegramControlBridge:
             chars=len(source.instruction),
         )
         async with self._typing(source):
-            result: RunResult = await runtime.run(
-                build_prompt(source, self._settings),
-                conversation_id=conversation_id,
-                interactive=True,
-                cancel=cancel,
+            run_kwargs: dict[str, Any] = {
+                "conversation_id": conversation_id,
+                "interactive": True,
+                "cancel": cancel,
                 # A closure, not a bound method: the status message belongs to
                 # this run, and concurrent runs in other chats have their own.
-                on_event=lambda event: self._on_agent_event(event, status),
+                "on_event": lambda event: self._on_agent_event(event, status),
+            }
+            if _accepts_kwarg(runtime.run, "admin_session"):
+                run_kwargs["admin_session"] = source.from_self
+            if _accepts_kwarg(runtime.run, "admin_locale"):
+                run_kwargs["admin_locale"] = self._locale if source.from_self else None
+            result: RunResult = await runtime.run(
+                build_prompt(source, self._settings),
+                **run_kwargs,
             )
 
         self._conversations[self._conversation_key(source)] = result.conversation_id
@@ -884,14 +981,19 @@ class TelegramControlBridge:
                     conversation=conversation_id,
                 )
                 async with self._typing(source, enabled=watcher.settings.typing_indicator):
-                    result: RunResult = await runtime.run(
-                        watcher.build_prompt(watch, incoming),
-                        conversation_id=conversation_id,
+                    autoreply_kwargs: dict[str, Any] = {
+                        "conversation_id": conversation_id,
                         # Nobody to ask: a confirmation here would be asked of the
                         # person being replied to. CONFIRM therefore falls to
                         # permissions.non_interactive_decision, which is deny.
-                        interactive=False,
-                        cancel=cancel,
+                        "interactive": False,
+                        "cancel": cancel,
+                    }
+                    if _accepts_kwarg(runtime.run, "admin_session"):
+                        autoreply_kwargs["admin_session"] = False
+                    result: RunResult = await runtime.run(
+                        watcher.build_prompt(watch, incoming),
+                        **autoreply_kwargs,
                     )
 
                 reply = watcher.render_reply(result.answer, limit=self._settings.max_reply_chars)
@@ -908,7 +1010,7 @@ class TelegramControlBridge:
                 # In a group a reply belongs in thread; in a private chat nobody
                 # quotes the message they are answering.
                 reply_to = source.message_id if source.chat_kind != "private chat" else None
-                await self._send(source, reply, reply_to=reply_to)
+                await self._send(source, reply, reply_to=reply_to, audit_write=False)
                 await watcher.record_reply(watch)
                 await self._record_autoreply(source, watch, decision="allow", error=None)
                 log.info(
@@ -947,6 +1049,7 @@ class TelegramControlBridge:
             autoreply=bool(self._watcher and self._watcher.enabled),
             admin=self._admin is not None and source.from_self,
             topic=topic,
+            locale=self._locale,
         )
 
     # ------------------------------------------------------------ administer --
@@ -961,29 +1064,20 @@ class TelegramControlBridge:
         not comparable in size.
         """
         if self._admin is None:
-            await self._reply(
-                source,
-                "This listener was started without an administration surface, so I "
-                "cannot change settings from here.",
-            )
+            await self._reply(source, self._msg("control_admin_unavailable"))
             return
         if not source.from_self:
             log.warning(
                 "control.admin_refused", chat=source.chat_id, sender=source.sender_id, command=head
             )
-            await self._reply(
-                source,
-                "Only the account owner can change the policy or the model, and this "
-                "message is not from them.",
-            )
+            await self._reply(source, self._msg("control_admin_owner_only"))
             return
         # A policy or provider change mid-run would let a run observe its own rules
         # changing underneath it, which the engine's design deliberately rules out.
         if self._active:
             await self._reply(
                 source,
-                f"Something is still running. Wait for it, or send "
-                f"`{self._settings.trigger} stop`, then try again.",
+                self._msg("control_admin_busy", trigger=self._settings.trigger),
             )
             return
 
@@ -1030,10 +1124,42 @@ class TelegramControlBridge:
             # naming itself is what makes this unambiguous at the call site.
             await deleter(source.destination, message_ids=[source.message_id], revoke=True)
             log.info("control.secret_message_deleted", chat=source.chat_id)
+            await self._write_audit(
+                AuditEntry(
+                    run_id=f"control:{source.chat_id}",
+                    conversation_id=self._conversation_id(source),
+                    method="control.delete_own",
+                    risk=RiskTier.DESTRUCTIVE.value,
+                    decision="allow",
+                    target=f"chat/{source.chat_id}",
+                    argument_digest=hashlib.sha256(
+                        f"delete:{source.chat_id}:{source.message_id}".encode()
+                    ).hexdigest()[:16],
+                    succeeded=True,
+                    error=None,
+                    origin="control",
+                )
+            )
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001 - the warning in the reply still stands
             log.warning("control.secret_message_not_deleted", chat=source.chat_id, error=str(exc))
+            await self._write_audit(
+                AuditEntry(
+                    run_id=f"control:{source.chat_id}",
+                    conversation_id=self._conversation_id(source),
+                    method="control.delete_own",
+                    risk=RiskTier.DESTRUCTIVE.value,
+                    decision="allow",
+                    target=f"chat/{source.chat_id}",
+                    argument_digest=hashlib.sha256(
+                        f"delete:{source.chat_id}:{source.message_id}".encode()
+                    ).hexdigest()[:16],
+                    succeeded=False,
+                    error=str(exc),
+                    origin="control",
+                )
+            )
 
     # ---------------------------------------------------------- flight mode ---
     async def _flight(self, argument: str) -> str:
@@ -1048,92 +1174,105 @@ class TelegramControlBridge:
         watcher = self._watcher
         trigger = self._settings.trigger
         if watcher is None or not watcher.enabled or watcher.repository is None:
-            return (
-                "Automatic replies are switched off, so flight mode would do nothing. "
-                "Set `TGAGENT_AUTOREPLY__ENABLED=true` and restart the listener."
-            )
+            return self._msg("control_flight_disabled")
 
         words = argument.split(maxsplit=1)
         head = words[0].casefold() if words else ""
         if head in ("off", "stop", "end", "land", "landed"):
             stopped = await watcher.stop_flight_mode()
             return (
-                "✈️ Flight mode off. I am not answering anyone for you."
+                self._msg("control_flight_off_done")
                 if stopped
-                else "Flight mode was not on."
+                else self._msg("control_flight_was_off")
             )
         if head in ("", "status", "on", "start"):
             if head in ("", "status"):
                 if (existing := await watcher.flight_mode()) is None:
-                    return (
-                        f"✈️ Flight mode is off.\n"
-                        f"`{trigger} flight on` · `{trigger} flight on 3` for three hours\n"
-                        f"`{trigger} flight on 3 tell them I'll answer when I land`"
-                    )
+                    return self._msg("control_flight_status_off", trigger=trigger)
                 info = describe_watch(existing)
                 left = info["minutes_left"]
-                return (
-                    f"✈️ **Flight mode is on** — answering private chats as you.\n"
-                    f"· {info['replies_sent']}/{existing.max_replies} replies"
-                    + (f", {left} min left" if left is not None else "")
-                    + f"\n· “{existing.instruction[:200]}”\n\n"
-                    f"`{trigger} flight off` to stop."
+                left_part = (
+                    self._msg("control_flight_minutes_left", minutes=left)
+                    if left is not None
+                    else ""
+                )
+                return self._msg(
+                    "control_flight_status_on",
+                    sent=info["replies_sent"],
+                    max_replies=existing.max_replies,
+                    left_part=left_part,
+                    instruction=existing.instruction[:200],
+                    trigger=trigger,
                 )
             argument = words[1] if len(words) > 1 else ""
 
         hours, instruction = _split_hours(argument)
         watch = await watcher.start_flight_mode(hours=hours, instruction=instruction)
         info = describe_watch(watch)
-        return (
-            f"✈️ **Flight mode on.** I will answer private chats as you for "
-            f"{_duration((watch.expires_at - datetime.now(UTC)).total_seconds()) if watch.expires_at else 'a while'}"
-            f", up to {watch.max_replies} replies.\n"
-            f"· “{watch.instruction[:200]}”\n"
-            f"· groups and channels are left alone\n"
-            f"· nothing I send is marked as automatic"
-            + (f"\n· expires {info['expires_at']}" if info["expires_at"] else "")
-            + f"\n\n`{trigger} flight off` when you land · `{trigger} watches` to check."
+        duration = (
+            _duration((watch.expires_at - datetime.now(UTC)).total_seconds())
+            if watch.expires_at
+            else self._msg("control_flight_duration_default")
+        )
+        expires_part = (
+            self._msg("control_flight_expires", expires_at=info["expires_at"])
+            if info["expires_at"]
+            else ""
+        )
+        return self._msg(
+            "control_flight_on",
+            duration=duration,
+            max_replies=watch.max_replies,
+            instruction=watch.instruction[:200],
+            expires_part=expires_part,
+            trigger=trigger,
         )
 
     async def _render_watches(self) -> str:
         """The answer to ``agent watches``."""
         watcher = self._watcher
         if watcher is None or not watcher.enabled or watcher.repository is None:
-            return (
-                "Automatic replies are switched off. To use them, set "
-                "`TGAGENT_AUTOREPLY__ENABLED=true` and restart the listener — then ask "
-                "me to reply to someone for you."
-            )
+            return self._msg("control_watches_disabled")
         watches = await watcher.repository.list_all(enabled_only=True)
         if not watches:
-            return "I am not answering any chats for you."
+            return self._msg("control_watches_empty")
 
         now = datetime.now(UTC)
-        lines = ["**Answering for you**"]
+        lines = [self._msg("control_watches_title")]
         for watch in watches:
             info = describe_watch(watch, now=now)
             left = (
-                f"{info['minutes_left']} min left"
+                self._msg("control_watches_minutes_left", minutes=info["minutes_left"])
                 if info["minutes_left"] is not None
-                else "no expiry"
+                else self._msg("control_watches_no_expiry")
             )
             lines.append(
-                f"· **{info['chat']}** — {info['replies_sent']}/{watch.max_replies} replies, {left}"
+                self._msg(
+                    "control_watches_item",
+                    chat=info["chat"],
+                    sent=info["replies_sent"],
+                    max_replies=watch.max_replies,
+                    left=left,
+                )
             )
             lines.append(f"  “{watch.instruction[:200]}”")
-        lines.append(f"\nSend `{self._settings.trigger} unwatch` to stop all of them.")
+        lines.append(self._msg("control_watches_footer", trigger=self._settings.trigger))
         return "\n".join(lines)
 
     async def _stop_watches(self) -> str:
         """The answer to ``agent unwatch`` — the kill switch."""
         watcher = self._watcher
         if watcher is None or watcher.repository is None:
-            return "Automatic replies are switched off, so nothing was running."
+            return self._msg("control_unwatch_disabled")
         stopped = await watcher.repository.disable_all(reason=STOPPED_BY_OPERATOR)
         log.info("autoreply.stopped_all", stopped=stopped)
         if not stopped:
-            return "I was not answering any chats for you."
-        return f"Stopped answering {stopped} chat{'' if stopped == 1 else 's'}."
+            return self._msg("control_unwatch_empty")
+        return self._msg(
+            "control_unwatch_done",
+            count=stopped,
+            plural="" if stopped == 1 else "s",
+        )
 
     def _on_agent_event(self, event: AgentEvent, status: _StatusMessage) -> None:
         # Events fold into the status message, which is rewritten on a timer —
@@ -1226,14 +1365,12 @@ class TelegramControlBridge:
     ) -> ConfirmationOutcome:
         """Post a confirmation prompt and wait for a reply in that chat."""
         if not self._settings.confirm_in_chat:
-            return ConfirmationOutcome(
-                approved=False, reason="control.confirm_in_chat is disabled."
-            )
+            return ConfirmationOutcome(approved=False, reason=self._msg("control_confirm_disabled"))
 
         existing = self._pending_confirmations.get(source.key)
         if existing is not None and not existing.future.done():
             return ConfirmationOutcome(
-                approved=False, reason="Another confirmation is already open in this chat."
+                approved=False, reason=self._msg("control_confirm_already_open")
             )
 
         future: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
@@ -1242,23 +1379,29 @@ class TelegramControlBridge:
         try:
             await self._reply(
                 source,
-                f"⚠️ **Confirmation needed** ({request.risk.value})\n"
-                f"```\n{request.render()}\n```\n"
-                f"Reply `yes` to allow or `no` to refuse.",
+                self._msg(
+                    "control_confirm_prompt",
+                    risk=request.risk.value,
+                    rendered=request.render(),
+                ),
             )
             # Otherwise the status message goes on claiming to be working, when
             # what it is actually doing is waiting for the operator.
             if status is not None:
-                status.set_note("Waiting for your `yes` or `no`")
+                status.set_note(self._msg("control_confirm_waiting"))
             approved = await future
         finally:
             if status is not None:
-                status.set_note("Working on it")
+                status.set_note(self._msg("control_working"))
             self._pending_confirmations.pop(source.key, None)
 
         return ConfirmationOutcome(
             approved=approved,
-            reason="Approved in the chat." if approved else "Refused in the chat.",
+            reason=(
+                self._msg("control_confirm_approved")
+                if approved
+                else self._msg("control_confirm_refused")
+            ),
         )
 
     async def _maybe_answer_confirmation(self, chat_id: int, text: str, event: Any) -> bool:
@@ -1299,16 +1442,22 @@ class TelegramControlBridge:
         ids = await self._send(source, "🏓 …", reply_to=self._reply_target(source))
         round_trip = (time.perf_counter() - started) * 1000
 
-        lines = ["🏓 **pong**", f"send round-trip: `{round_trip:.0f} ms`"]
+        lines = ["🏓 **pong**", self._msg("control_ping_roundtrip", ms=round_trip)]
         if lag is not None:
             # Telegram stamps the command, this host reads the clock, so a wrong
             # clock here shows up as lag. Worth knowing either way.
             reached = f"{lag * 1000:.0f} ms" if lag < 1 else _duration(lag)
-            lines.append(f"command reached me in: `{reached}`")
-        lines.append(f"listening for: `{_duration(time.monotonic() - self._since)}`")
+            lines.append(self._msg("control_ping_lag", reached=reached))
         lines.append(
-            f"runs in flight: `{len(self._active)}` · commands this minute: "
-            f"`{len(self._accepted)}/{self._settings.max_commands_per_minute}`"
+            self._msg("control_ping_listening", uptime=_duration(time.monotonic() - self._since))
+        )
+        lines.append(
+            self._msg(
+                "control_ping_activity",
+                active=len(self._active),
+                used=len(self._accepted),
+                limit=self._settings.max_commands_per_minute,
+            )
         )
         lines.append(self._connection_line())
         lines.append(await self._scheduler_line())
@@ -1334,11 +1483,15 @@ class TelegramControlBridge:
         manager = self._manager
         idle = getattr(manager, "idle_seconds", None)
         if idle is None:
-            return "connection: `not reporting`"
+            return self._msg("control_conn_unreported")
         if not getattr(manager, "connected", True):
-            return "⚠️ **the client is disconnected** — reconnecting"
-        state = "healthy" if getattr(manager, "healthy", True) else "**stale, rebuilding**"
-        return f"last heard from Telegram: `{_duration(idle)} ago` · {state}"
+            return self._msg("control_conn_disconnected")
+        state = (
+            self._msg("control_conn_healthy")
+            if getattr(manager, "healthy", True)
+            else self._msg("control_conn_stale")
+        )
+        return self._msg("control_conn_last_heard", idle=_duration(idle), state=state)
 
     async def _scheduler_line(self) -> str:
         """Whether scheduled work will actually happen, in one line.
@@ -1349,29 +1502,30 @@ class TelegramControlBridge:
         exists to make impossible to miss.
         """
         if self._tasks is None:
-            return "scheduled tasks: `not wired up`"
+            return self._msg("control_sched_unwired")
         try:
             tasks = await self._tasks.list_all(enabled_only=True)
         except Exception as exc:  # noqa: BLE001 - a diagnostic must not fail
-            return f"scheduled tasks: `unreadable ({exc})`"
+            return self._msg("control_sched_unreadable", error=exc)
 
         running = self._scheduler_running is not None and self._scheduler_running()
         if not tasks:
             state = "scheduler: `running`" if running else "scheduler: `off`"
-            return f"{state} · no enabled tasks"
+            return self._msg("control_sched_none", state=state)
         if not running:
-            return (
-                f"⚠️ **{len(tasks)} enabled task(s), but the scheduler is OFF** — none of "
-                f"them will run. Restart the listener without `--no-scheduler`."
-            )
+            return self._msg("control_sched_off", count=len(tasks))
 
         due = [task.next_run_at for task in tasks if task.next_run_at is not None]
         soonest = min(due) if due else None
-        when = "unknown"
+        when = self._msg("control_sched_next_unknown")
         if soonest is not None:
             seconds = (soonest - datetime.now(UTC)).total_seconds()
-            when = f"in {_duration(seconds)}" if seconds > 0 else "now (overdue)"
-        return f"scheduler: `running` · {len(tasks)} task(s) · next {when}"
+            when = (
+                self._msg("control_sched_next_in", duration=_duration(seconds))
+                if seconds > 0
+                else self._msg("control_sched_next_overdue")
+            )
+        return self._msg("control_sched_running", count=len(tasks), when=when)
 
     # --------------------------------------------------------------- io ------
     async def _reply(self, source: CommandSource, text: str) -> None:
@@ -1384,7 +1538,14 @@ class TelegramControlBridge:
         """The message to answer in thread, if answering in thread at all."""
         return source.message_id if self._settings.reply_to_command else None
 
-    async def _send(self, source: CommandSource, text: str, *, reply_to: int | None) -> list[int]:
+    async def _send(
+        self,
+        source: CommandSource,
+        text: str,
+        *,
+        reply_to: int | None,
+        audit_write: bool = True,
+    ) -> list[int]:
         """Send one message and remember its id. Returns the ids it was given.
 
         Sent through the client rather than the gateway on purpose: this is the
@@ -1401,21 +1562,74 @@ class TelegramControlBridge:
         # command — the status message is as much a command-shaped risk as any
         # other outgoing message.
         self._own_messages.extend((source.chat_id, message_id) for message_id in ids)
+        if audit_write:
+            await self._write_audit(
+                AuditEntry(
+                    run_id=f"control:{source.chat_id}",
+                    conversation_id=self._conversation_id(source),
+                    method="control.send",
+                    risk=RiskTier.EXTERNALLY_VISIBLE.value,
+                    decision="allow",
+                    target=f"chat/{source.chat_id}",
+                    argument_digest=hashlib.sha256(text.encode()).hexdigest()[:16],
+                    argument_preview=text[:500] if self._log_arguments else None,
+                    succeeded=True,
+                    error=None,
+                    origin="control",
+                )
+            )
         return ids
 
     async def _edit(self, source: CommandSource, message_id: int, text: str) -> bool:
         """Rewrite one of our own messages. False if the chat would not have it.
 
-        Failure is ordinary here — the message may have been deleted, the edit
-        window may have closed, or the text may be unchanged — and it is never
-        worth failing a run over, so callers get a boolean rather than an
-        exception and fall back to sending.
+        Foreign messages (not recorded in ``_own_messages``) are strictly denied
+        and audited so the control transport cannot alter arbitrary chat history.
         """
+        if (source.chat_id, message_id) not in self._own_messages:
+            log.warning(
+                "control.foreign_edit_denied",
+                chat=source.chat_id,
+                message_id=message_id,
+            )
+            await self._write_audit(
+                AuditEntry(
+                    run_id=f"control:{source.chat_id}",
+                    conversation_id=self._conversation_id(source),
+                    method="control.edit_denied",
+                    risk=RiskTier.EXTERNALLY_VISIBLE.value,
+                    decision="deny",
+                    target=f"chat/{source.chat_id}",
+                    argument_digest=hashlib.sha256(
+                        f"edit:{source.chat_id}:{message_id}".encode()
+                    ).hexdigest()[:16],
+                    succeeded=False,
+                    error="Foreign message edit denied.",
+                    origin="control",
+                )
+            )
+            return False
+
         editor = getattr(self._manager.client, "edit_message", None)
         if editor is None:
             return False
         try:
             await editor(source.destination, message=message_id, text=text, link_preview=False)
+            await self._write_audit(
+                AuditEntry(
+                    run_id=f"control:{source.chat_id}",
+                    conversation_id=self._conversation_id(source),
+                    method="control.edit",
+                    risk=RiskTier.EXTERNALLY_VISIBLE.value,
+                    decision="allow",
+                    target=f"chat/{source.chat_id}",
+                    argument_digest=hashlib.sha256(text.encode()).hexdigest()[:16],
+                    argument_preview=text[:500] if self._log_arguments else None,
+                    succeeded=True,
+                    error=None,
+                    origin="control",
+                )
+            )
             return True
         except asyncio.CancelledError:
             raise
@@ -1772,6 +1986,15 @@ def _normalise(value: str) -> str:
 
 def _looks_numeric(value: str) -> bool:
     return value.strip().lstrip("-").isdigit()
+
+
+def _accepts_kwarg(fn: Any, name: str) -> bool:
+    """Return True if *fn* accepts keyword argument *name* or **kwargs."""
+    try:
+        params = inspect.signature(fn).parameters.values()
+    except (TypeError, ValueError):
+        return False
+    return any(p.name == name or p.kind is inspect.Parameter.VAR_KEYWORD for p in params)
 
 
 def _sent_ids(sent: Any) -> list[int]:

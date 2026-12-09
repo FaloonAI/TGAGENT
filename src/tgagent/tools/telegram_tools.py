@@ -341,6 +341,15 @@ class SendMessageTool(_TelegramTool):
         peer = require(arguments, "peer", self.name)
         text = require(arguments, "message", self.name)
 
+        if context.settings.persona.enabled:
+            from tgagent.persona.disclosure import OutboundDisclosureEnforcer
+
+            text = OutboundDisclosureEnforcer().enforce(
+                text,
+                marker=context.settings.persona.disclosure_marker,
+                require_disclosure=context.settings.persona.enforce_ai_disclosure,
+            )
+
         call_arguments: dict[str, Any] = {"entity": peer, "message": text}
         if reply_to := arguments.get("reply_to"):
             call_arguments["reply_to"] = int(reply_to)

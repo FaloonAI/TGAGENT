@@ -18,7 +18,10 @@ regardless of which module produced it.
 from __future__ import annotations
 
 import re
+import sys
+import traceback
 from collections.abc import Iterable
+from types import TracebackType
 from typing import Any, Final
 
 PLACEHOLDER: Final = "***REDACTED***"
@@ -154,3 +157,70 @@ def _is_secret_key(key: Any) -> bool:
 
 def redact_iterable(values: Iterable[str]) -> list[str]:
     return [redact_text(v) for v in values]
+
+
+_SECRET_CLI_FLAGS: Final = frozenset(
+    {
+        "--key",
+        "--master-key",
+        "--secret",
+        "--token",
+        "--password",
+        "--passphrase",
+        "--api-key",
+        "--api-hash",
+        "--session",
+    }
+)
+
+
+def redact_argv(argv: Iterable[str], *, registry: SecretRegistry | None = None) -> list[str]:
+    """Redact secret values and credential flag arguments from a process ``argv`` list."""
+    out: list[str] = []
+    redact_next = False
+    for raw_arg in argv:
+        if redact_next:
+            out.append(PLACEHOLDER)
+            redact_next = False
+            continue
+        lowered = raw_arg.lower()
+        if lowered in _SECRET_CLI_FLAGS:
+            out.append(raw_arg)
+            redact_next = True
+            continue
+        matched_eq = False
+        for flag in _SECRET_CLI_FLAGS:
+            prefix = f"{flag}="
+            if lowered.startswith(prefix):
+                out.append(f"{raw_arg[: len(prefix)]}{PLACEHOLDER}")
+                matched_eq = True
+                break
+        if matched_eq:
+            continue
+        out.append(redact_text(raw_arg, registry=registry))
+    return out
+
+
+def format_redacted_exception(
+    exc_type: type[BaseException],
+    exc: BaseException,
+    tb: TracebackType | None,
+    *,
+    registry: SecretRegistry | None = None,
+) -> str:
+    """Format an exception traceback with every secret redacted."""
+    rendered = "".join(traceback.format_exception(exc_type, exc, tb))
+    return redact_text(rendered, registry=registry)
+
+
+def install_redacted_excepthook(registry: SecretRegistry | None = None) -> None:
+    """Install a process-wide ``sys.excepthook`` that redacts secrets from crash output."""
+
+    def _hook(
+        exc_type: type[BaseException],
+        exc: BaseException,
+        tb: TracebackType | None,
+    ) -> None:
+        sys.stderr.write(format_redacted_exception(exc_type, exc, tb, registry=registry))
+
+    sys.excepthook = _hook

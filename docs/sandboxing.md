@@ -44,9 +44,9 @@ Three consequences:
 
 | Backend | Isolation | Use for |
 |---|---|---|
-| `subprocess` | Separate process, scrubbed env, import allow-list, POSIX rlimits | Portable default |
-| `docker` | All of the above **plus** no network stack, read-only rootfs, cgroup limits, dropped capabilities | Unattended or untrusted work |
-| `disabled` | No code execution | Maximum caution |
+| `disabled` | No code execution | **Default** (fail closed) |
+| `docker` | Separate container: no network stack, read-only rootfs, cgroup memory/CPU/PID limits, dropped capabilities, non-root user | Unattended or untrusted work |
+| `subprocess` | Separate process, scrubbed env, import allow-list, POSIX rlimits | **Development only** (requires explicit opt-in) |
 | `inprocess` | **None** | Tests only; refuses to start without an explicit opt-in |
 
 ```bash
@@ -62,7 +62,13 @@ $ tgagent sandbox
 It prints what the backend guarantees, then runs live probes proving filesystem,
 `os`, and network access are refused.
 
-### `subprocess` — the default
+### `subprocess` — development only (explicit opt-in)
+
+Untrusted code execution is **disabled by default** (`features.code_execution = false`,
+`sandbox.backend = "disabled"`). `subprocess` is development-only and refuses to
+start unless explicitly opted in (`allow_subprocess=True` / `sandbox.allow_subprocess=True`
+or `allow_unsafe=True`). Selecting `docker` never falls back to `subprocess` when
+Docker is unavailable.
 
 - Runs `worker.py` **by file path**, not as a module, so the child cannot import
   anything from `tgagent`.

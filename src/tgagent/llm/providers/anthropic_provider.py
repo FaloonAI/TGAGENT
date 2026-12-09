@@ -22,16 +22,21 @@ from tgagent.config.settings import LLMSettings
 from tgagent.errors import LLMConfigError, LLMError, LLMTransientError
 from tgagent.llm.base import (
     Completion,
+    DocumentPart,
     GenerationParams,
+    ImagePart,
     Message,
+    ProviderCapabilities,
     Role,
     StopReason,
     StreamEvent,
     SystemPrompt,
     TextPart,
     ToolCallPart,
+    ToolResultPart,
     ToolSpec,
     Usage,
+    negotiate_messages,
     system_blocks,
 )
 from tgagent.llm.retry import retry_async
@@ -71,6 +76,7 @@ class AnthropicProvider:
         self._settings = settings
         self.model = settings.model
         self.context_window = settings.context_window
+        self.capabilities = ProviderCapabilities(vision=True, documents=True)
 
         kwargs: dict[str, Any] = {
             "timeout": settings.timeout,
@@ -152,11 +158,12 @@ class AnthropicProvider:
         params: GenerationParams | None,
     ) -> dict[str, Any]:
         p = params or GenerationParams(max_output_tokens=self._settings.max_output_tokens)
+        validated = negotiate_messages(messages, self.capabilities, allow_text_fallback=False)
 
         request: dict[str, Any] = {
             "model": self.model,
             "max_tokens": p.max_output_tokens,
-            "messages": [self._encode_message(m) for m in messages if m.role is not Role.SYSTEM],
+            "messages": [self._encode_message(m) for m in validated if m.role is not Role.SYSTEM],
         }
         caching = self._settings.prompt_caching
         if blocks := system_blocks(system):
@@ -218,6 +225,19 @@ class AnthropicProvider:
             if isinstance(part, TextPart):
                 if part.text:
                     blocks.append({"type": "text", "text": part.text})
+            elif isinstance(part, ImagePart):
+                blocks.append(
+                    {
+                        "type": "image",
+                        "source": {
+                            "type": "base64",
+                            "media_type": part.mime_type,
+                            "data": part.data_base64,
+                        },
+                    }
+                )
+            elif isinstance(part, DocumentPart):
+                blocks.append({"type": "text", "text": part.as_prompt_text()})
             elif isinstance(part, ToolCallPart):
                 blocks.append(
                     {
@@ -227,7 +247,7 @@ class AnthropicProvider:
                         "input": part.arguments,
                     }
                 )
-            else:
+            elif isinstance(part, ToolResultPart):
                 block: dict[str, Any] = {
                     "type": "tool_result",
                     "tool_use_id": part.tool_call_id,
@@ -236,6 +256,15 @@ class AnthropicProvider:
                 if part.is_error:
                     block["is_error"] = True
                 blocks.append(block)
+            else:
+                blocks.append(
+                    {
+                        "type": "text",
+                        "text": f"[Audio ({part.mime_type}): {part.fallback_text}]"
+                        if part.fallback_text
+                        else f"[Audio ({part.mime_type}, {part.size_bytes} bytes)]",
+                    }
+                )
 
         if not blocks:
             # The API rejects an empty content array; a single space is the

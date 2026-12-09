@@ -497,7 +497,7 @@ class TestBuiltIns:
         assert runtime.prompts == []
         # Examples rather than a list of command names — see tests/test_admin.py
         # for what the page is required to contain.
-        assert "agent what did I miss" in manager.client.sent[0]["message"]
+        assert "agent что я пропустил" in manager.client.sent[0]["message"]
 
     async def test_one_run_at_a_time_per_chat(self, manager: FakeClientManager) -> None:
         runtime = StubRuntime(hang=True)
@@ -509,7 +509,7 @@ class TestBuiltIns:
         await settle()
 
         assert len(runtime.prompts) == 1
-        assert any("Still working" in text for text in shown(manager.client))
+        assert any("Предыдущий запрос ещё выполняется" in text for text in shown(manager.client))
         await bridge.stop()
 
     async def test_stop_cancels_the_run_in_flight(self, manager: FakeClientManager) -> None:
@@ -522,7 +522,7 @@ class TestBuiltIns:
         await settle()
 
         messages = [entry["message"] for entry in manager.client.sent]
-        assert "Stopping." in messages
+        assert "Останавливаю." in messages
         # And the chat is free again.
         await bridge.handle_event(FakeControlEvent("agent next", message_id=3, out=True))
         await settle()
@@ -533,7 +533,7 @@ class TestBuiltIns:
         bridge = make_bridge(manager)
         await bridge.handle_event(FakeControlEvent("agent stop", out=True))
         await settle()
-        assert "Nothing is running" in manager.client.sent[0]["message"]
+        assert "нет активной задачи" in manager.client.sent[0]["message"]
 
     async def test_reset_starts_a_new_conversation(self, manager: FakeClientManager) -> None:
         runtime = StubRuntime()
@@ -596,7 +596,7 @@ class TestStatusMessage:
 
         await status.open()
         assert len(writer.sends) == 1
-        assert "Working on it" in writer.sends[0]
+        assert "Выполняю" in writer.sends[0]
 
         await status.finish("the answer")
         # One message from start to finish, not an acknowledgement plus a reply.
@@ -630,7 +630,7 @@ class TestStatusMessage:
         await status.close()
 
         assert "telegram_search" in writer.edits[-1]
-        assert "step 2" in writer.edits[-1]
+        assert "шаг 2" in writer.edits[-1]
 
     async def test_a_chat_that_refuses_edits_still_gets_the_answer(self) -> None:
         writer = RecordingWriter(editable=False)
@@ -678,7 +678,7 @@ class TestProgressInTheChat:
         await bridge.handle_event(FakeControlEvent("agent long job", message_id=77, out=True))
         await runtime.started.wait()
 
-        assert "Working on it" in shown(manager.client)[0]
+        assert "Выполняю" in shown(manager.client)[0]
         # In thread, like any other answer.
         assert manager.client.calls[0][1]["reply_to"] == 77
         await bridge.stop()
@@ -696,7 +696,7 @@ class TestProgressInTheChat:
 
         assert [name for name, _ in manager.client.calls if name == "edit_message"]
         await bridge.stop()
-        assert shown(manager.client) == ["Cancelled."]
+        assert shown(manager.client) == ["Отменено."]
 
     async def test_what_the_agent_is_doing_reaches_the_chat(
         self, manager: FakeClientManager
@@ -724,7 +724,7 @@ class TestProgressInTheChat:
         await bridge.handle_event(FakeControlEvent("agent second", chat_id=-2, out=True))
         await settle()
 
-        assert any("Queued" in text for text in shown(manager.client))
+        assert any("В очереди" in text for text in shown(manager.client))  # noqa: RUF001
         await bridge.stop()
 
     async def test_progress_updates_can_be_turned_off(self, manager: FakeClientManager) -> None:
@@ -751,7 +751,7 @@ class TestPing:
         answer = shown(manager.client)[0]
         assert "pong" in answer
         assert "round-trip" in answer
-        assert "listening for" in answer
+        assert "время работы" in answer
 
     async def test_ping_answers_when_the_model_cannot_even_be_built(
         self, manager: FakeClientManager
@@ -781,7 +781,7 @@ class TestPing:
 
         texts = shown(manager.client)
         assert any("pong" in text for text in texts)
-        assert any("runs in flight: `1`" in text for text in texts)
+        assert any("активных запусков: `1`" in text for text in texts)
         await bridge.stop()
 
     async def test_a_stranger_cannot_ping(self, manager: FakeClientManager) -> None:
@@ -823,7 +823,7 @@ class TestChatConfirmations:
 
         asking = asyncio.create_task(bridge.ask_in_chat(source, self._request()))
         await settle()
-        assert "Confirmation needed" in manager.client.sent[0]["message"]
+        assert "Требуется подтверждение" in manager.client.sent[0]["message"]
 
         assert await bridge.handle_event(FakeControlEvent("yes", out=True))
         outcome = await asking
@@ -925,10 +925,11 @@ class TestAudit:
         await settle()
 
         entries = await storage.audit.list_recent(limit=10)
-        decisions = {entry.decision for entry in entries}
+        command_entries = [e for e in entries if e.method == "control.command"]
+        decisions = {entry.decision for entry in command_entries}
         assert decisions == {"allow", "deny"}
         assert all(entry.origin == "control" for entry in entries)
-        assert all(entry.method == "control.command" for entry in entries)
+        assert any(entry.method == "control.send" for entry in entries)
         # The instruction text is not stored unless log_call_arguments is on.
         assert all(entry.argument_preview is None for entry in entries)
         assert all(entry.argument_digest for entry in entries)

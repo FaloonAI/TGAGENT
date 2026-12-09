@@ -85,8 +85,14 @@ async def install(
     trusted_hosts: list[str],
     max_installed: int,
     ref: str = "",
+    allow_install: bool = False,
 ) -> Installed:
     """Clone *url*, validate it, and move it into place."""
+    if not allow_install:
+        raise PluginError(
+            "Installing plugins is disabled (plugins.allow_install=false). "
+            "Enable plugins.allow_install explicitly before fetching third-party code."
+        )
     url = normalise_url(url, trusted_hosts=trusted_hosts)
     existing = state.all()
 
@@ -123,7 +129,7 @@ async def install(
             InstalledPlugin(
                 name=manifest.name,
                 source=url,
-                enabled=True,
+                enabled=False,
                 ref=commit,
                 config=dict(existing[manifest.name].config) if replaced else {},
             )

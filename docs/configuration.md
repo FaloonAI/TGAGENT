@@ -248,6 +248,23 @@ Override with `TGAGENT_DATA_DIR`. Everything unset defaults beneath it:
 └── cache/telethon-schema.json ← API index, rebuilt on Telethon upgrade
 ```
 
+For named account profiles (`TGAGENT_ACTIVE_ACCOUNT=<id>` or `tgagent --account <id>`),
+non-`default` accounts isolate automatically under `<data_dir>/accounts/<id>/` with an
+exclusive session lock (`.<session>.lock`).
+
+## Optional PostgreSQL storage (`tgagent[postgres]`)
+
+SQLite (`TGAGENT_STORAGE__BACKEND=sqlite`) is the default. To use PostgreSQL:
+
+```bash
+pip install "tgagent[postgres]"     # or "tgagent[pgvector]" for vector similarity
+TGAGENT_STORAGE__BACKEND=postgres
+TGAGENT_STORAGE__POSTGRES_DSN=postgresql://user:pass@localhost:5432/tgagent
+TGAGENT_STORAGE__POSTGRES_SCHEMA=public
+TGAGENT_STORAGE__PGVECTOR_ENABLED=false
+TGAGENT_STORAGE__PGVECTOR_DIMENSIONS=384
+```
+
 ## Secrets
 
 Secret fields are `SecretStr`: they do not appear in `repr()`, tracebacks, or

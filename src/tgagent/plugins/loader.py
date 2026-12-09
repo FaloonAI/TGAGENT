@@ -112,6 +112,13 @@ def load_plugins(settings: Settings, *, audit: Any = None) -> tuple[list[Tool], 
         if not record.enabled:
             entry.error = "switched off"
             continue
+        if not manifest.builtin and not settings.plugins.allow_third_party:
+            entry.error = (
+                "third-party plugins are disabled (set plugins.allow_third_party=true "
+                "to allow in-process code execution)"
+            )
+            log.warning("plugins.third_party_blocked", plugin=manifest.name)
+            continue
         if missing := missing_requirements(manifest):
             entry.error = f"needs {', '.join(missing)} — pip install {' '.join(missing)}"
             log.warning("plugins.requirements_missing", plugin=manifest.name, missing=missing)
@@ -258,7 +265,13 @@ def _import_from_directory(manifest: PluginManifest, directory: Path) -> Any:
     on the path only for the duration of the import so its private modules
     resolve without leaking onto everyone else's import path.
     """
-    path = directory / f"{manifest.module_name.replace('.', '/')}.py"
+    root = directory.resolve()
+    path = (directory / f"{manifest.module_name.replace('.', '/')}.py").resolve()
+    if not path.is_relative_to(root):
+        raise PluginError(
+            f"{manifest.name}: entry module {manifest.module_name!r} resolves outside "
+            f"the plugin directory."
+        )
     if not path.exists():
         raise PluginError(f"{manifest.name}: {path.name} does not exist in the plugin.")
 

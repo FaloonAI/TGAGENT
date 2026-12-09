@@ -68,12 +68,15 @@ docker compose logs -f
 
 The provided [`docker-compose.yml`](../docker-compose.yml) already sets:
 
+- `user: "10001:10001"` (runs as the unprivileged `tgagent` user)
 - `read_only: true` with a small tmpfs on `/tmp`
 - `cap_drop: ALL`, `no-new-privileges`
 - memory and CPU limits
 - log rotation
-- a healthcheck
+- a `tgagent healthcheck` readiness probe (healthy only after storage, scheduler, and enabled listener initialize)
 - a named volume for `/data`
+
+The container defaults to `tgagent serve`, handles `SIGTERM` gracefully (closing the bridge, scheduler, and SQLite storage), and requires `/data` to be writable by `10001:10001` (named volumes inherit this from the image; host bind mounts must be `chown 10001:10001` first). To apply an external `policy.yaml`, create the file first, uncomment the `./policy.yaml:/etc/tgagent/policy.yaml:ro` volume mount, and set `TGAGENT_PERMISSIONS__POLICY_FILE=/etc/tgagent/policy.yaml`.
 
 Use `TGAGENT_SANDBOX__BACKEND=subprocess` inside the container. The `docker`
 backend would need a socket mount, which is a far larger hole than it closes —
@@ -217,10 +220,30 @@ refuses to start rather than corrupting data — keep the backup.
 - [ ] Audit review on a schedule you will actually keep
 - [ ] Alerting on `gateway.denied` and `sandbox.suspicious_content`
 
-## Scaling
+## Multi-account isolation & optional PostgreSQL (ADR-0008)
 
-There is nothing to scale horizontally: one Telegram account, one agent. If you
-need several accounts, run several instances, each with its own
-`TGAGENT_DATA_DIR`. Do not point two processes at one data directory — claiming
-makes it *safe*, but debugging two schedulers racing is not how you want to spend
-an afternoon.
+Run one isolated profile/process per Telegram account by default:
+
+```bash
+tgagent --account work config check
+tgagent --account work serve
+tgagent accounts list
+tgagent accounts pause work --reason "maintenance"
+tgagent accounts resume work
+```
+
+Non-`default` accounts store their own `.session`/`.session.enc`, SQLite database, downloads,
+and exclusive OS session lock (`AccountSessionLock`) under `<data_dir>/accounts/<account_id>/`.
+Each account enforces independent `PermissionEngine` budgets, scheduler leases, fail-closed
+pause (`R12`), and bounded exponential reconnects that honor Telegram `FLOOD_WAIT` cooldowns
+without rate-limit evasion.
+
+To migrate between SQLite and PostgreSQL (`pip install "tgagent[postgres]"`):
+
+```bash
+tgagent storage export backup.tgenc --encrypt
+tgagent storage import backup.tgenc --rollback-dir ./rollback --clear-existing
+```
+
+Before importing, `tgagent storage import` captures a pre-import rollback snapshot that can be
+restored with `tgagent storage rollback <path>`.

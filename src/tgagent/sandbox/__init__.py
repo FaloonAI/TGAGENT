@@ -29,11 +29,22 @@ __all__ = [
 ]
 
 
-def create_sandbox(settings: SandboxSettings, *, allow_unsafe: bool = False) -> SandboxRunner:
+def create_sandbox(
+    settings: SandboxSettings,
+    *,
+    allow_unsafe: bool = False,
+    allow_subprocess: bool = False,
+) -> SandboxRunner:
     """Instantiate the configured backend."""
     backend = settings.backend
 
     if backend == "subprocess":
+        if not (allow_subprocess or allow_unsafe or settings.allow_subprocess):
+            raise SandboxError(
+                "The subprocess sandbox backend is development-only and requires "
+                "explicit opt-in (allow_subprocess=True or sandbox.allow_subprocess=True). "
+                "Use 'docker' or 'disabled' instead."
+            )
         from tgagent.sandbox.subprocess_runner import SubprocessSandbox
 
         return SubprocessSandbox(settings)

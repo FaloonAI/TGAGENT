@@ -182,7 +182,7 @@ class TestPolicyCommand:
         """An `allow` on a typo is a permission the operator thinks they granted."""
         result = admin.policy("allow sendmesage")
         assert not result.changed
-        assert "not a Telegram method" in result.message
+        assert "не распознан как метод Telegram" in result.message
 
     def test_it_explains_itself_when_it_cannot_parse(self, admin: RuntimeAdmin) -> None:
         message = admin.policy("please be nicer to alex").message
@@ -281,7 +281,7 @@ class TestOnlyTheOwner:
         await bridge._administer(source, "policy", "allow send_message")
 
         assert engine.explain("send_message").decision is before
-        assert "owner" in sent(manager)[0]
+        assert "владелец" in sent(manager)[0]
 
     async def test_the_owner_can(
         self, manager: FakeClientManager, admin: RuntimeAdmin, engine: PermissionEngine
@@ -322,7 +322,7 @@ class TestOnlyTheOwner:
         await task
 
         assert engine.explain("send_message").decision is before
-        assert "still running" in sent(manager)[0]
+        assert "выполняется задача" in sent(manager)[0]
 
     async def test_the_model_is_never_consulted(
         self, manager: FakeClientManager, admin: RuntimeAdmin
@@ -345,8 +345,8 @@ class TestHelp:
         await bridge.handle_event(FakeControlEvent("agent help", out=True))
 
         answer = sent(manager)[0]
-        assert "agent what did I miss here today?" in answer
-        assert "agent every morning at 8" in answer
+        assert "agent что я пропустил здесь сегодня?" in answer
+        assert "agent каждое утро в 8" in answer
         assert "agent ping" in answer
 
     async def test_it_uses_the_configured_trigger(self, manager: FakeClientManager) -> None:
@@ -386,8 +386,8 @@ class TestHelp:
         await bridge.handle_event(FakeControlEvent("agent help wibble", out=True))
 
         answer = sent(manager)[0]
-        assert "no help page" in answer
-        assert "agent what did I miss" in answer  # the overview follows
+        assert "не найден" in answer
+        assert "agent что я пропустил" in answer  # the overview follows
 
     async def test_it_offers_nothing_that_would_refuse_the_reader(
         self, manager: FakeClientManager, admin: RuntimeAdmin
@@ -444,7 +444,7 @@ class TestFlightMode:
         bridge = make_bridge(manager, None, watcher=watcher)
 
         assert await bridge.handle_event(FakeControlEvent("agent flight on", out=True))
-        assert "Flight mode on" in sent(manager)[0]
+        assert "Режим полёта включён" in sent(manager)[0]
 
         watch = await watcher.flight_mode()
         assert watch is not None
@@ -541,7 +541,7 @@ class TestFlightMode:
         await watcher.start_flight_mode(hours=1)
 
         await bridge.handle_event(FakeControlEvent("agent flight off", out=True))
-        assert "Flight mode off" in sent(manager)[-1]
+        assert "Режим полёта выключен" in sent(manager)[-1]
         assert await watcher.flight_mode() is None
 
     async def test_status_says_whether_it_is_on(
@@ -551,11 +551,11 @@ class TestFlightMode:
         bridge = make_bridge(manager, None, watcher=watcher)
 
         await bridge.handle_event(FakeControlEvent("agent flight", out=True))
-        assert "off" in sent(manager)[0]
+        assert "выключен" in sent(manager)[0]
 
         await watcher.start_flight_mode(hours=1)
         await bridge.handle_event(FakeControlEvent("agent flight", out=True))
-        assert "is on" in sent(manager)[-1]
+        assert "включён" in sent(manager)[-1]
 
     async def test_it_says_so_when_autoreply_is_switched_off(
         self, manager: FakeClientManager
@@ -616,8 +616,8 @@ class TestSchedulerVisibility:
         await bridge.handle_event(FakeControlEvent("agent ping", out=True))
         answer = said(manager)
 
-        assert "scheduler is OFF" in answer
-        assert "1 enabled task" in answer
+        assert "планировщик ВЫКЛЮЧЕН" in answer
+        assert "активных задач: 1" in answer
 
     async def test_ping_reports_a_healthy_scheduler_and_the_next_run(
         self, manager: FakeClientManager, storage: SQLiteStorage
@@ -629,7 +629,7 @@ class TestSchedulerVisibility:
         answer = said(manager)
 
         assert "scheduler: `running`" in answer
-        assert "next in" in answer
+        assert "следующий запуск через" in answer
 
     async def test_ping_flags_an_overdue_task(
         self, manager: FakeClientManager, storage: SQLiteStorage

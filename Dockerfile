@@ -47,10 +47,9 @@ ENV PATH="/opt/venv/bin:$PATH" \
 COPY --from=builder /opt/venv /opt/venv
 COPY docker/entrypoint.py /opt/entrypoint.py
 
-# The container has no Docker socket, so the docker sandbox backend cannot work
-# from inside it. The subprocess backend is the correct choice here: the
-# container itself is the isolation boundary.
-ENV TGAGENT_SANDBOX__BACKEND=subprocess
+# The container has no Docker socket, so the docker sandbox backend cannot run
+# inside it, and untrusted code execution is disabled by default.
+ENV TGAGENT_SANDBOX__BACKEND=disabled
 
 # The account the application runs as. The entrypoint reads this, so overriding
 # it with `-e TGAGENT_RUN_AS=root` is possible but means running as root.
@@ -75,17 +74,15 @@ WORKDIR /home/tgagent
 # /data holds the session file, the database, and downloaded media. Back it up
 # like a credential store, because that is what it is.
 
-# Starts as root purely so the entrypoint can take ownership of an attached
-# volume; it drops to TGAGENT_RUN_AS before the application starts.
-USER root
+# Runs as the unprivileged `tgagent` user by default (`cap_drop: ALL` compatible).
+USER tgagent
 ENTRYPOINT ["python", "/opt/entrypoint.py"]
 
 # `serve` runs the scheduler, and the Telegram control bridge alongside it when
 # control.enabled is set — one process for both. Sign in before deploying:
 # either interactively (docker run -it --rm -v tgagent-data:/data tgagent login)
 # or by supplying TGAGENT_SESSION_B64. See docs/deploy-railway.md.
-#CMD ["tgagent","listen"]
-CMD ["sleep","infinity"]
+CMD ["tgagent", "serve"]
 
 HEALTHCHECK --interval=60s --timeout=10s --start-period=15s --retries=3 \
-    CMD tgagent version || exit 1
+    CMD tgagent healthcheck || exit 1

@@ -1,0 +1,383 @@
+import type { Messages } from "../i18n/messages";
+import type { DashboardSnapshot, NavSection } from "../types/api";
+
+interface DashboardPanelsProps {
+  section: NavSection;
+  snapshot: DashboardSnapshot;
+  t: Messages;
+  busyKey: string | null;
+  onApprove: (approvalId: string) => void;
+  onDeny: (approvalId: string) => void;
+  onRevokeConsent: (consentId: string) => void;
+  onReconcileNotification: (notificationId: string) => void;
+}
+
+export function DashboardPanels({
+  section,
+  snapshot,
+  t,
+  busyKey,
+  onApprove,
+  onDeny,
+  onRevokeConsent,
+  onReconcileNotification,
+}: DashboardPanelsProps) {
+  const pendingApprovals = snapshot.approvals.filter((a) => a.status === "pending").length;
+  const activeConsents = snapshot.consents.filter((c) => c.active).length;
+  const tokensUsed = snapshot.budgets.totals?.tokens_used ?? 0;
+  const tokensLimit = snapshot.budgets.totals?.tokens_limit ?? 0;
+  const pct = tokensLimit > 0 ? Math.min(100, Math.round((tokensUsed / tokensLimit) * 100)) : 0;
+
+  if (section === "overview") {
+    const components = snapshot.status.status?.components ?? [];
+    return (
+      <>
+        <div className="metrics-grid">
+          <div className="metric-card">
+            <div className="metric-label">{t.approvalsTitle}</div>
+            <div className="metric-value">{pendingApprovals}</div>
+          </div>
+          <div className="metric-card">
+            <div className="metric-label">{t.consentsTitle}</div>
+            <div className="metric-value">{activeConsents}</div>
+          </div>
+          <div className="metric-card">
+            <div className="metric-label">{t.budgetsTokens}</div>
+            <div className="metric-value">
+              {tokensUsed} / {tokensLimit}
+            </div>
+          </div>
+          <div className="metric-card">
+            <div className="metric-label">{t.actorRole}</div>
+            <div className="metric-value mono">{snapshot.status.actor.role}</div>
+          </div>
+        </div>
+
+        <section className="panel" aria-labelledby="health-heading">
+          <div className="panel-header">
+            <h2 id="health-heading" className="panel-title">
+              {t.healthComponentsTitle}
+            </h2>
+          </div>
+          {components.length === 0 ? (
+            <p className="muted">{snapshot.status.message}</p>
+          ) : (
+            <div className="list-stack">
+              {components.map((comp) => (
+                <div key={comp.name} className="list-row">
+                  <div className="row-main">
+                    <strong>{comp.name}</strong>
+                    {comp.detail ? <div className="muted">{comp.detail}</div> : null}
+                  </div>
+                  <span
+                    className={`badge ${
+                      comp.status === "ok"
+                        ? "badge-live"
+                        : comp.status === "degraded"
+                          ? "badge-warn"
+                          : "badge-danger"
+                    }`}
+                  >
+                    {comp.status}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      </>
+    );
+  }
+
+  if (section === "governance") {
+    return (
+      <>
+        <section className="panel" aria-labelledby="approvals-heading">
+          <div className="panel-header">
+            <h2 id="approvals-heading" className="panel-title">
+              {t.approvalsTitle}
+            </h2>
+          </div>
+          {snapshot.approvals.length === 0 ? (
+            <p className="muted">{t.emptyItems}</p>
+          ) : (
+            <div className="list-stack">
+              {snapshot.approvals.map((apr) => (
+                <div key={apr.approval_id} className="list-row">
+                  <div className="row-main">
+                    <div className="mono">{apr.method}</div>
+                    <div>{apr.summary}</div>
+                    <div className="muted mono">
+                      {apr.approval_id}
+                      {apr.target ? ` • ${apr.target}` : ""}
+                    </div>
+                  </div>
+                  <div className="row-actions">
+                    <span
+                      className={`badge ${
+                        apr.status === "approved"
+                          ? "badge-live"
+                          : apr.status === "denied"
+                            ? "badge-danger"
+                            : "badge-warn"
+                      }`}
+                    >
+                      {apr.status === "pending"
+                        ? t.statusPending
+                        : apr.status === "approved"
+                          ? t.statusApproved
+                          : t.statusDenied}
+                    </span>
+                    {apr.status === "pending" ? (
+                      <>
+                        <button
+                          type="button"
+                          className="btn btn-primary"
+                          disabled={busyKey === `apr:${apr.approval_id}`}
+                          aria-label={`${t.approveAction} ${apr.approval_id}`}
+                          onClick={() => onApprove(apr.approval_id)}
+                        >
+                          {t.approveAction}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-danger"
+                          disabled={busyKey === `apr:${apr.approval_id}`}
+                          aria-label={`${t.denyAction} ${apr.approval_id}`}
+                          onClick={() => onDeny(apr.approval_id)}
+                        >
+                          {t.denyAction}
+                        </button>
+                      </>
+                    ) : null}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+
+        <section className="panel" aria-labelledby="consents-heading">
+          <div className="panel-header">
+            <h2 id="consents-heading" className="panel-title">
+              {t.consentsTitle}
+            </h2>
+          </div>
+          {snapshot.consents.length === 0 ? (
+            <p className="muted">{t.emptyItems}</p>
+          ) : (
+            <div className="list-stack">
+              {snapshot.consents.map((rec) => (
+                <div key={rec.consent_id} className="list-row">
+                  <div className="row-main">
+                    <strong>{rec.subject}</strong>
+                    <div className="muted mono">
+                      {rec.consent_id} • {rec.purposes.join(", ")}
+                    </div>
+                  </div>
+                  <div className="row-actions">
+                    <span className={`badge ${rec.active ? "badge-live" : "badge-danger"}`}>
+                      {rec.active ? t.consentActive : t.consentRevoked}
+                    </span>
+                    {rec.active ? (
+                      <button
+                        type="button"
+                        className="btn btn-danger"
+                        disabled={busyKey === `consent:${rec.consent_id}`}
+                        aria-label={`${t.revokeAction} ${rec.consent_id}`}
+                        onClick={() => onRevokeConsent(rec.consent_id)}
+                      >
+                        {t.revokeAction}
+                      </button>
+                    ) : null}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      </>
+    );
+  }
+
+  if (section === "profiles") {
+    return (
+      <>
+        <section className="panel" aria-labelledby="budgets-heading">
+          <div className="panel-header">
+            <h2 id="budgets-heading" className="panel-title">
+              {t.budgetsTitle}
+            </h2>
+          </div>
+          <div className="muted">
+            {t.budgetsProvider}: <span className="mono">{snapshot.budgets.provider || "—"}</span> •{" "}
+            {t.budgetsModel}: <span className="mono">{snapshot.budgets.model || "—"}</span> •{" "}
+            {t.budgetsRequests}: <span className="mono">{snapshot.budgets.totals?.requests ?? 0}</span>
+          </div>
+          <div className="progress-track" aria-label={t.budgetsTokens}>
+            <div className="progress-fill" style={{ width: `${pct}%` }} />
+          </div>
+          <div className="muted mono" style={{ marginTop: 6 }}>
+            {tokensUsed} / {tokensLimit} ({pct}%)
+          </div>
+        </section>
+
+        <section className="panel" aria-labelledby="profiles-heading">
+          <div className="panel-header">
+            <h2 id="profiles-heading" className="panel-title">
+              {t.profilesTitle}
+            </h2>
+          </div>
+          {snapshot.profiles.length === 0 ? (
+            <p className="muted">{t.emptyItems}</p>
+          ) : (
+            <div className="list-stack">
+              {snapshot.profiles.map((p) => (
+                <div key={p.persona_id} className="list-row">
+                  <div className="row-main">
+                    <strong>{p.name}</strong>
+                    <div className="muted mono">
+                      {p.persona_id} • {p.locale}
+                    </div>
+                  </div>
+                  <span className="badge badge-live">{p.status}</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      </>
+    );
+  }
+
+  if (section === "subscriptions") {
+    return (
+      <>
+        <section className="panel" aria-labelledby="subs-heading">
+          <div className="panel-header">
+            <h2 id="subs-heading" className="panel-title">
+              {t.subscriptionsTitle}
+            </h2>
+          </div>
+          {snapshot.subscriptions.length === 0 ? (
+            <p className="muted">{t.emptyItems}</p>
+          ) : (
+            <div className="list-stack">
+              {snapshot.subscriptions.map((sub) => (
+                <div key={sub.id} className="list-row">
+                  <div className="row-main">
+                    <div className="mono">{sub.id}</div>
+                    <div className="muted mono">
+                      {sub.scope_key} • chat:{sub.chat_id} • {sub.event_type}
+                    </div>
+                  </div>
+                  <span className={`badge ${sub.enabled && !sub.paused ? "badge-live" : "badge-warn"}`}>
+                    {sub.enabled && !sub.paused ? t.subscriptionEnabled : t.subscriptionPaused}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+
+        <section className="panel" aria-labelledby="notif-heading">
+          <div className="panel-header">
+            <h2 id="notif-heading" className="panel-title">
+              {t.notificationsTitle}
+            </h2>
+          </div>
+          {snapshot.notifications.length === 0 ? (
+            <p className="muted">{t.emptyItems}</p>
+          ) : (
+            <div className="list-stack">
+              {snapshot.notifications.map((n) => (
+                <div key={n.id} className="list-row">
+                  <div className="row-main">
+                    <strong>{n.title}</strong>
+                    <div>{n.summary}</div>
+                    <div className="muted mono">
+                      {n.id} • {n.scope_key}
+                    </div>
+                  </div>
+                  <div className="row-actions">
+                    <span className={`badge ${n.state === "sent" ? "badge-live" : "badge-warn"}`}>
+                      {n.state}
+                    </span>
+                    {n.state === "unknown_effect" ? (
+                      <button
+                        type="button"
+                        className="btn"
+                        disabled={busyKey === `notif:${n.id}`}
+                        onClick={() => onReconcileNotification(n.id)}
+                      >
+                        {t.reconcileSent}
+                      </button>
+                    ) : null}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      </>
+    );
+  }
+
+  return (
+    <>
+      <section className="panel" aria-labelledby="memory-heading">
+        <div className="panel-header">
+          <h2 id="memory-heading" className="panel-title">
+            {t.memoryTitle}
+          </h2>
+        </div>
+        {snapshot.memory.length === 0 ? (
+          <p className="muted">{t.emptyItems}</p>
+        ) : (
+          <div className="list-stack">
+            {snapshot.memory.map((m) => (
+              <div key={`${m.scope_key}:${m.key}`} className="list-row">
+                <div className="row-main">
+                  <div className="mono">{m.key}</div>
+                  <div>{m.value}</div>
+                  <div className="muted mono">
+                    {m.category} • {m.scope_key}
+                  </div>
+                </div>
+                {m.quarantined ? <span className="badge badge-warn">{t.memoryQuarantined}</span> : null}
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      <section className="panel" aria-labelledby="audit-heading">
+        <div className="panel-header">
+          <h2 id="audit-heading" className="panel-title">
+            {t.auditTitle}
+          </h2>
+        </div>
+        {snapshot.audit.length === 0 ? (
+          <p className="muted">{t.emptyItems}</p>
+        ) : (
+          <div className="list-stack">
+            {snapshot.audit.map((a) => (
+              <div key={String(a.id)} className="list-row">
+                <div className="row-main">
+                  <div className="mono">{a.method}</div>
+                  <div className="mono muted">{a.argument_preview}</div>
+                  <div className="muted mono">
+                    {a.origin} • {a.timestamp}
+                  </div>
+                </div>
+                <span className={`badge ${a.succeeded ? "badge-live" : "badge-danger"}`}>
+                  {a.succeeded ? "OK" : "ERR"}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+    </>
+  );
+}

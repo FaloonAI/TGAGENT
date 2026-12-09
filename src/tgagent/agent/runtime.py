@@ -26,15 +26,17 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
+from tgagent.agent.budgets import QuotaLedger, reconcile_usage
 from tgagent.agent.context import ContextManager
 from tgagent.agent.events import AgentEvent, EventKind, RunResult
 from tgagent.agent.prompts import COMPACTION_PROMPT, build_system_blocks
-from tgagent.config.settings import Settings
+from tgagent.config.settings import AdminLocale, Settings
 from tgagent.errors import (
     LLMConfigError,
     LLMError,
     OperationCancelled,
     PermissionDenied,
+    RuntimeLimitExceeded,
     TgAgentError,
     ToolNotFound,
 )
@@ -50,9 +52,16 @@ from tgagent.llm.base import (
     ToolCallPart,
     ToolResultPart,
     Usage,
+    system_text,
 )
+from tgagent.llm.profiles import ModelProfileRegistry
+from tgagent.llm.tokens import estimate_messages_tokens, estimate_text_tokens
 from tgagent.observability.logging import bind_run_context, clear_run_context, get_logger
-from tgagent.risk import TrustLevel
+from tgagent.observability.redaction import redact_text
+from tgagent.risk import RiskTier, TrustLevel
+from tgagent.security.egress import EgressContext, OutboundProviderGate
+from tgagent.security.injection import FLAG_THRESHOLD
+from tgagent.security.injection import scan as scan_injection
 from tgagent.security.trust import UntrustedContent, wrap_untrusted
 from tgagent.storage.base import ConversationRepository
 from tgagent.storage.models import Conversation, MessageRole, StoredMessage
@@ -88,6 +97,11 @@ class RuntimeDependencies:
     #: Callable, because the scheduler starts after the runtime is wired.
     scheduler_running: Any = None
     account: dict[str, Any] | None = None
+    egress_gate: OutboundProviderGate | None = None
+    egress_context: EgressContext | None = None
+    profile_id: str | None = None
+    profile_registry: ModelProfileRegistry | None = None
+    quota_ledger: QuotaLedger | None = None
 
 
 class AgentRuntime:
@@ -104,6 +118,7 @@ class AgentRuntime:
         self._registry = registry
         self._settings = settings
         self._deps = dependencies or RuntimeDependencies()
+        self._profile_id: str | None = self._deps.profile_id or self._settings.default_profile
         self._context = ContextManager(
             provider, settings.agent, compaction_prompt=COMPACTION_PROMPT
         )
@@ -117,6 +132,9 @@ class AgentRuntime:
         interactive: bool = True,
         on_event: EventCallback | None = None,
         cancel: asyncio.Event | None = None,
+        admin_session: bool = True,
+        admin_locale: AdminLocale | None = None,
+        persona: Any = None,
     ) -> RunResult:
         """Execute one request end to end."""
         run_id = uuid.uuid4().hex[:12]
@@ -135,6 +153,9 @@ class AgentRuntime:
                     emit=emit,
                     cancel=cancel,
                     started=started,
+                    admin_session=admin_session,
+                    admin_locale=admin_locale,
+                    persona=persona,
                 )
         except TimeoutError:
             await emit(AgentEvent.make(EventKind.ERROR, "The run exceeded its overall time limit."))
@@ -171,6 +192,9 @@ class AgentRuntime:
         emit: Callable[[AgentEvent], Awaitable[None]],
         cancel: asyncio.Event,
         started: float,
+        admin_session: bool = True,
+        admin_locale: AdminLocale | None = None,
+        persona: Any = None,
     ) -> RunResult:
         settings = self._settings
 
@@ -207,6 +231,9 @@ class AgentRuntime:
             account=self._deps.account,
             tool_names=self._registry.names(),
             interactive=interactive,
+            persona=persona,
+            admin_session=admin_session,
+            admin_locale=admin_locale,
         )
         tools = self._registry.specs()
 
@@ -222,12 +249,20 @@ class AgentRuntime:
         )
 
         usage = Usage()
+        estimated_input_total = 0
+        estimated_output_total = 0
+        used_conservative = False
         tool_calls_made = 0
         consecutive_errors = 0
         answer = ""
         stopped_because: str | None = None
         errors: list[str] = []
         step = 0
+
+        token_limit = settings.agent.max_tokens_per_run
+        if token_limit is None and self._profile_id and self._profile_id in settings.profiles:
+            token_limit = settings.profiles[self._profile_id].max_tokens_per_run
+        quota_scope = f"profile:{self._profile_id or 'default'}"
 
         for step in range(1, settings.agent.max_steps + 1):
             if cancel.is_set():
@@ -238,15 +273,43 @@ class AgentRuntime:
 
             history = await self._maybe_compact(history, system, tools, emit)
 
+            est_in = estimate_text_tokens(system_text(system)) + estimate_messages_tokens(history)
+            used_tokens = usage.input_tokens + usage.output_tokens
+            if token_limit is not None and (
+                used_tokens >= token_limit or (step > 1 and (used_tokens + est_in) > token_limit)
+            ):
+                stopped_because = "token_quota_exceeded"
+                answer = answer or (
+                    f"Stopped before step {step}: token quota ({token_limit}) would be exceeded."
+                )
+                break
+
+            reservation = None
+            if self._deps.quota_ledger is not None:
+                try:
+                    reservation = await self._deps.quota_ledger.reserve(
+                        scope_key=quota_scope,
+                        tokens=est_in,
+                    )
+                except RuntimeLimitExceeded as exc:
+                    errors.append(str(exc))
+                    stopped_because = "aggregate_quota_exceeded"
+                    answer = answer or str(exc)
+                    break
+
             try:
                 async with asyncio.timeout(settings.agent.step_timeout):
                     completion = await self._ask_model(system, history, tools, emit)
             except TimeoutError:
+                if reservation is not None and self._deps.quota_ledger is not None:
+                    await self._deps.quota_ledger.commit(reservation, actual_tokens=est_in)
                 errors.append(f"Step {step} timed out.")
                 stopped_because = "step_timeout"
                 answer = answer or "A step took too long and the run was stopped."
                 break
             except LLMError as exc:
+                if reservation is not None and self._deps.quota_ledger is not None:
+                    await self._deps.quota_ledger.release(reservation)
                 errors.append(str(exc))
                 # A misconfiguration and an unreachable provider need different
                 # things from whoever reads this: one means "change a setting",
@@ -268,7 +331,34 @@ class AgentRuntime:
                 await emit(AgentEvent.make(EventKind.ERROR, answer))
                 break
 
-            usage = usage + completion.usage
+            est_out = estimate_text_tokens(completion.text)
+            if completion.tool_calls:
+                est_out += sum(
+                    estimate_text_tokens(tc.name) + estimate_text_tokens(repr(tc.arguments))
+                    for tc in completion.tool_calls
+                )
+            reconciled = reconcile_usage(
+                reported=completion.usage,
+                estimated_input=est_in,
+                estimated_output=est_out,
+            )
+            estimated_input_total += reconciled.estimated_input_tokens
+            estimated_output_total += reconciled.estimated_output_tokens
+            if reconciled.source == "estimated_conservative":
+                used_conservative = True
+
+            if reservation is not None and self._deps.quota_ledger is not None:
+                await self._deps.quota_ledger.commit(
+                    reservation,
+                    actual_tokens=reconciled.total_tokens,
+                )
+
+            usage = usage + Usage(
+                input_tokens=reconciled.input_tokens,
+                output_tokens=reconciled.output_tokens,
+                cache_read_tokens=completion.usage.cache_read_tokens,
+                cache_write_tokens=completion.usage.cache_write_tokens,
+            )
             history.append(completion.message)
             await self._persist(conversation.id, MessageRole.ASSISTANT, completion.message)
 
@@ -331,6 +421,10 @@ class AgentRuntime:
             tool_calls=tool_calls_made,
             input_tokens=usage.input_tokens,
             output_tokens=usage.output_tokens,
+            estimated_input_tokens=estimated_input_total,
+            estimated_output_tokens=estimated_output_total,
+            usage_source="estimated_conservative" if used_conservative else "reported",
+            profile_id=self._profile_id,
             duration_ms=(time.perf_counter() - started) * 1000,
             stopped_because=stopped_because,
             cancelled=cancel.is_set(),
@@ -355,15 +449,26 @@ class AgentRuntime:
         emit: Callable[[AgentEvent], Awaitable[None]],
     ) -> Completion:
         params = self._generation_params()
+        gate = self._deps.egress_gate or OutboundProviderGate(self._settings.permissions)
+        egress_ctx = self._deps.egress_context
+        if egress_ctx is None and self._profile_id:
+            egress_ctx = EgressContext(profile_id=self._profile_id)
+        gate.authorize(
+            provider=getattr(self._provider, "name", self._settings.llm.provider),
+            base_url=self._settings.llm.base_url,
+            context=egress_ctx,
+        )
+        safe_system = gate.sanitise_system(system)
+        safe_history = gate.sanitise_messages(history)
 
         if not self._settings.llm.stream:
             return await self._provider.complete(
-                system=system, messages=history, tools=tools, params=params
+                system=safe_system, messages=safe_history, tools=tools, params=params
             )
 
         completion: Completion | None = None
         async for event in self._provider.stream(
-            system=system, messages=history, tools=tools, params=params
+            system=safe_system, messages=safe_history, tools=tools, params=params
         ):
             if event.kind == "text" and event.text:
                 await emit(AgentEvent.make(EventKind.TEXT_DELTA, event.text))
@@ -439,10 +544,30 @@ class AgentRuntime:
             async with asyncio.timeout(self._settings.agent.tool_timeout):
                 result = await tool.run(call.arguments, context)
         except TimeoutError:
-            result = ToolResult.error(
-                f"{call.name} exceeded its {self._settings.agent.tool_timeout:.0f}s "
-                f"time limit and was stopped."
+            is_external_write = tool.risk_hint in {
+                RiskTier.EXTERNALLY_VISIBLE,
+                RiskTier.DESTRUCTIVE,
+                RiskTier.ACCOUNT_SECURITY,
+            }
+            metadata = (
+                {"uncertain_effect": True, "retry_blocked": True} if is_external_write else {}
             )
+            msg = (
+                f"{call.name} exceeded its {self._settings.agent.tool_timeout:.0f}s "
+                f"time limit and was stopped"
+            )
+            if is_external_write:
+                msg += " (external write effect uncertain; automatic retry blocked)."
+                await emit(
+                    AgentEvent.make(
+                        EventKind.WARNING,
+                        msg,
+                        data={"tool": call.name, "id": call.id, **metadata},
+                    )
+                )
+            else:
+                msg += "."
+            result = ToolResult.error(msg, **metadata)
         except PermissionDenied as exc:
             # A refusal is information for the model, not a crash. It should
             # adapt or report, not retry the same call.
@@ -483,13 +608,36 @@ class AgentRuntime:
             content = f"{head}\n\n… [{len(result.content) - limit} characters omitted] …\n\n{tail}"
 
         if result.trust is TrustLevel.UNTRUSTED:
+            content = redact_text(content)
             scan = result.metadata.get("scan")
+            suspicion = float(result.metadata.get("max_suspicion", 0.0) or 0.0)
+            notes: tuple[str, ...] = tuple(scan) if isinstance(scan, (list, tuple)) else ()
+            if scan is None:
+                scanned = scan_injection(content)
+                suspicion = max(suspicion, scanned.score)
+                notes = scanned.matches
+                if scanned.flagged:
+                    log.warning(
+                        "agent.injection_flagged",
+                        tool=call.name,
+                        source=result.source,
+                        score=scanned.score,
+                        matches=list(scanned.matches),
+                    )
+            elif suspicion >= FLAG_THRESHOLD:
+                log.warning(
+                    "agent.injection_flagged",
+                    tool=call.name,
+                    source=result.source,
+                    score=suspicion,
+                    matches=list(notes),
+                )
             content = wrap_untrusted(
                 UntrustedContent(
                     text=content,
                     source=result.source,
-                    suspicion=float(result.metadata.get("max_suspicion", 0.0) or 0.0),
-                    notes=tuple(scan) if isinstance(scan, (list, tuple)) else (),
+                    suspicion=suspicion,
+                    notes=notes,
                 )
             )
 

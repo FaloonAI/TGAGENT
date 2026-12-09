@@ -1,15 +1,24 @@
 # Testing
 
-436 tests, all fully offline. **No test can reach Telegram or a model provider**
-— that is the constraint the test architecture is built around, because CI must
-not depend on someone's personal account or an API key.
+All tests are fully offline. **No test can reach Telegram or a model provider**
+— `tests/conftest.py` enforces an autouse socket/DNS guard that fails any test
+attempting external network access, while preserving loopback and asyncio
+`socketpair` calls.
 
 ```bash
-pytest                                    # everything, ~20s
+pytest                                    # everything, ~20s-40s
 pytest -m "not slow"                      # skip sandbox subprocess tests
 pytest tests/test_permissions.py -v
 pytest --cov=tgagent --cov-report=term-missing
 pytest -k "injection or permission"
+tgagent demo                              # offline FakeProvider + SQLite + scheduler demo
+
+# Full local CI parity checks:
+ruff check .
+ruff format --check .
+mypy
+bandit -r src/tgagent -c pyproject.toml --skip B102,B307
+pip-audit --strict --desc
 ```
 
 ## Layout

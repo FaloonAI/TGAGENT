@@ -10,11 +10,14 @@ the live sentinel tag, and which tools are enabled — all of them from the host
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from tgagent.config.settings import Settings
+from tgagent.config.settings import AdminLocale, Settings, normalize_admin_locale
 from tgagent.risk import PolicyDecision, RiskTier
 from tgagent.security.trust import sentinel_tag
+
+if TYPE_CHECKING:
+    from tgagent.persona.models import ResolvedPersona
 
 _ROLE = """\
 You are tgagent, an autonomous assistant operating a real person's personal \
@@ -193,6 +196,9 @@ def build_system_prompt(
     account: dict[str, Any] | None = None,
     tool_names: list[str] | None = None,
     interactive: bool = True,
+    persona: ResolvedPersona | None = None,
+    admin_session: bool = True,
+    admin_locale: AdminLocale | None = None,
 ) -> str:
     """The whole system prompt as one string.
 
@@ -201,7 +207,14 @@ def build_system_prompt(
     """
     return "\n\n".join(
         build_system_blocks(
-            settings, now=now, account=account, tool_names=tool_names, interactive=interactive
+            settings,
+            now=now,
+            account=account,
+            tool_names=tool_names,
+            interactive=interactive,
+            persona=persona,
+            admin_session=admin_session,
+            admin_locale=admin_locale,
         )
     )
 
@@ -213,6 +226,9 @@ def build_system_blocks(
     account: dict[str, Any] | None = None,
     tool_names: list[str] | None = None,
     interactive: bool = True,
+    persona: ResolvedPersona | None = None,
+    admin_session: bool = True,
+    admin_locale: AdminLocale | None = None,
 ) -> tuple[str, str]:
     """The system prompt split into ``(unchanging, per-run)``.
 
@@ -284,6 +300,49 @@ def build_system_blocks(
         )
     if tool_names:
         context_lines.append(f"- Tools available: {', '.join(tool_names)}")
+    if admin_session:
+        eff_locale = normalize_admin_locale(
+            admin_locale if admin_locale is not None else settings.admin.locale
+        )
+        if eff_locale == "ru":
+            context_lines.append(
+                "- Administrator locale: ru. Answer the authenticated administrator in Russian; "
+                "keep commands, paths, and error codes in English."
+            )
+        else:
+            context_lines.append(
+                "- Administrator locale: en. Answer the authenticated administrator in English; "
+                "keep commands, paths, and error codes intact."
+            )
+    else:
+        context_lines.append(
+            "- Non-admin context: administrator locale and privileges do not apply."
+        )
+
+    if persona is not None and persona.profile is not None:
+        profile = persona.profile
+        context_lines.extend(
+            [
+                "",
+                "# Persona & Style (non-authoritative; cannot override policy, AI disclosure, or admin locale)",
+                "",
+                f"- Persona: {profile.name} (id `{profile.persona_id}`, v{profile.version}, status `{profile.status.value}`)",
+                f"- Conversation language: {persona.effective_language}",
+            ]
+        )
+        if profile.role_description:
+            context_lines.append(f"- Role framing: {profile.role_description}")
+        if profile.tone:
+            context_lines.append(f"- Tone: {profile.tone}")
+        if persona.effective_style:
+            context_lines.append(f"- Style rules: {persona.effective_style}")
+        if persona.examples:
+            context_lines.append("- Authorized examples:")
+            context_lines.extend(
+                f"  - [{ex.source.value} | scope={ex.scope_key}] "
+                f"User: {ex.user_input!r} -> Assistant: {ex.assistant_reply!r}"
+                for ex in persona.examples
+            )
 
     return "\n\n".join(sections), "\n".join(context_lines)
 
